@@ -37,6 +37,7 @@ class ClipboardManager: ObservableObject {
     private var lastChangeCount = 0
     var lastCopiedText: String = ""
     var ignoreNextChange = false
+    private let replayGuard = ClipboardReplayGuard()
     private var db: Firestore { FirebaseManager.shared.db }
     private var clipboardListener: ListenerRegistration?
 
@@ -120,6 +121,7 @@ class ClipboardManager: ObservableObject {
             ignoreNextChange = false
             return
         }
+        replayGuard.noteMacCopy()
 
         var finalPayload = ""
         var historyText = ""
@@ -148,6 +150,7 @@ class ClipboardManager: ObservableObject {
         } else if let text = pasteboard.string(forType: .string), !text.isEmpty {
             finalPayload = text
             historyText = text
+            replayGuard.noteMacText(text)
 
         } else {
             return
@@ -291,10 +294,16 @@ class ClipboardManager: ObservableObject {
                     return
                 }
 
-                guard content != self.lastCopiedText else { return }
+                let timestamp = (doc["timestamp"] as? Timestamp)?.dateValue()
 
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
+                    guard self.replayGuard.shouldApply(content: content, timestamp: timestamp) else { return }
+                    // Mark the item handled only once the clipboard holds it.
+                    defer { self.replayGuard.markHandled(timestamp: timestamp) }
+
+                    guard content != self.lastCopiedText else { return }
+
                     self.ignoreNextChange = true
                     self.pasteboard.clearContents()
                     self.pasteboard.setString(content, forType: .string)

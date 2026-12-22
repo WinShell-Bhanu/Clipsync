@@ -12,21 +12,22 @@ nonisolated final class ClipboardReplayGuard: @unchecked Sendable {
     static let echoWindow: TimeInterval = 120
 
     private static let watermarkKey = "last_applied_cloud_timestamp"
+    private static let lastMacCopyKey = "last_mac_copy_timestamp"
 
     private let defaults: UserDefaults
     private let lock = NSLock()
-    private var lastMacCopy: Date?
     private var recentMacTexts: [(text: String, date: Date)] = []
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
     }
 
-    /// Records any clipboard change made on the Mac, whatever its type.
+    /// Records any clipboard change made on the Mac, whatever its type. Saved to defaults so
+    /// an older phone item is still recognised as stale after a restart.
     func noteMacCopy(at date: Date = Date()) {
         lock.lock()
         defer { lock.unlock() }
-        lastMacCopy = date
+        defaults.set(date.timeIntervalSince1970, forKey: Self.lastMacCopyKey)
     }
 
     /// Records text copied on the Mac, so the phone sending it back can be recognised.
@@ -37,8 +38,9 @@ nonisolated final class ClipboardReplayGuard: @unchecked Sendable {
         recentMacTexts.append((text, date))
     }
 
-    /// Returns true if the item is new and should be applied. Each item is accepted at most
-    /// once, including across listener re-attaches and app restarts.
+    /// Returns true if the item is new and should be applied. Rejected items are remembered as
+    /// handled. Accepted items stay eligible until `markHandled` is called, so an item isn't
+    /// lost if the app exits before writing it to the clipboard.
     func shouldApply(content: String, timestamp: Date?, now: Date = Date()) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -47,15 +49,36 @@ nonisolated final class ClipboardReplayGuard: @unchecked Sendable {
             // Already handled, or older than something already handled.
             let seconds = timestamp.timeIntervalSince1970
             guard seconds > defaults.double(forKey: Self.watermarkKey) else { return false }
-            defaults.set(seconds, forKey: Self.watermarkKey)
 
-            // The user has copied something on the Mac since this item was uploaded.
-            if let lastMacCopy, timestamp < lastMacCopy { return false }
+            // The user has copied something on the Mac since this item was uploaded. A copy
+            // time in the future means the Mac's clock was set back, so it can't be trusted.
+            let lastMacCopy = defaults.double(forKey: Self.lastMacCopyKey)
+            if seconds < lastMacCopy, lastMacCopy <= now.timeIntervalSince1970 {
+                saveWatermark(timestamp)
+                return false
+            }
         }
 
         // The phone is sending back something that was just copied on the Mac.
-        return !recentMacTexts.contains {
+        let isEcho = recentMacTexts.contains {
             $0.text == content && now.timeIntervalSince($0.date) <= Self.echoWindow
         }
+        if isEcho { saveWatermark(timestamp) }
+        return !isEcho
+    }
+
+    /// Records that an accepted item needs no further work, so it is never applied again.
+    /// Call this after the clipboard has been written.
+    func markHandled(timestamp: Date?) {
+        lock.lock()
+        defer { lock.unlock() }
+        saveWatermark(timestamp)
+    }
+
+    /// Moves the watermark forward, never back. The caller must hold `lock`.
+    private func saveWatermark(_ timestamp: Date?) {
+        guard let seconds = timestamp?.timeIntervalSince1970,
+              seconds > defaults.double(forKey: Self.watermarkKey) else { return }
+        defaults.set(seconds, forKey: Self.watermarkKey)
     }
 }

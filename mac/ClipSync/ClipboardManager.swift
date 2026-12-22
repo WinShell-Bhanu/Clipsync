@@ -295,12 +295,15 @@ class ClipboardManager: ObservableObject {
                 }
 
                 let timestamp = (doc["timestamp"] as? Timestamp)?.dateValue()
-                guard self.replayGuard.shouldApply(content: content, timestamp: timestamp) else { return }
-
-                guard content != self.lastCopiedText else { return }
 
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
+                    guard self.replayGuard.shouldApply(content: content, timestamp: timestamp) else { return }
+                    // Mark the item handled only once the clipboard holds it.
+                    defer { self.replayGuard.markHandled(timestamp: timestamp) }
+
+                    guard content != self.lastCopiedText else { return }
+
                     self.ignoreNextChange = true
                     self.pasteboard.clearContents()
                     self.pasteboard.setString(content, forType: .string)

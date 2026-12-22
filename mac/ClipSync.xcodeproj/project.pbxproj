@@ -42,12 +42,31 @@
 		BE5E34C39BD00C8FE028E2FB /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
 		BF1CFB822E887C7500B7A454 /* ClipSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ClipSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BF94DD432EF29B7F0034A1B9 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		C1D5A0012EFA000000000002 /* ClipSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ClipSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		C1D5A0012EFA000000000004 /* Exceptions for "ClipSync" folder in "ClipSyncTests" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				ClipboardReplayGuard.swift,
+			);
+			target = C1D5A0012EFA000000000001 /* ClipSyncTests */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		BF1CFB842E887C7500B7A454 /* ClipSync */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				C1D5A0012EFA000000000004 /* Exceptions for "ClipSync" folder in "ClipSyncTests" target */,
+			);
 			path = ClipSync;
+			sourceTree = "<group>";
+		};
+		C1D5A0012EFA000000000003 /* ClipSyncTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ClipSyncTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -76,6 +95,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C1D5A0012EFA000000000006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -101,6 +127,7 @@
 			isa = PBXGroup;
 			children = (
 				BF1CFB842E887C7500B7A454 /* ClipSync */,
+				C1D5A0012EFA000000000003 /* ClipSyncTests */,
 				BF1CFB832E887C7500B7A454 /* Products */,
 				BF94DD422EF29B7F0034A1B9 /* Frameworks */,
 				6B0950D3D68DDB2B79648D95 /* ClipSyncShare */,
@@ -112,6 +139,7 @@
 			children = (
 				BF1CFB822E887C7500B7A454 /* ClipSync.app */,
 				8AEE0AB12CAD2A92D3973E76 /* ClipSyncShare.appex */,
+				C1D5A0012EFA000000000002 /* ClipSyncTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -175,6 +203,26 @@
 			productReference = BF1CFB822E887C7500B7A454 /* ClipSync.app */;
 			productType = "com.apple.product-type.application";
 		};
+		C1D5A0012EFA000000000001 /* ClipSyncTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C1D5A0012EFA000000000009 /* Build configuration list for PBXNativeTarget "ClipSyncTests" */;
+			buildPhases = (
+				C1D5A0012EFA000000000005 /* Sources */,
+				C1D5A0012EFA000000000006 /* Frameworks */,
+				C1D5A0012EFA000000000007 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C1D5A0012EFA000000000003 /* ClipSyncTests */,
+			);
+			name = ClipSyncTests;
+			productName = ClipSyncTests;
+			productReference = C1D5A0012EFA000000000002 /* ClipSyncTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -211,6 +259,7 @@
 			targets = (
 				BF1CFB812E887C7500B7A454 /* ClipSync */,
 				3D4DE3B3AA9B2092AC5A8D23 /* ClipSyncShare */,
+				C1D5A0012EFA000000000001 /* ClipSyncTests */,
 			);
 		};
 /* End PBXProject section */
@@ -230,6 +279,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C1D5A0012EFA000000000007 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -242,6 +298,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		BF1CFB7E2E887C7500B7A454 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C1D5A0012EFA000000000005 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -514,6 +577,32 @@
 			};
 			name = Release;
 		};
+		C1D5A0012EFA000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.6;
+				PRODUCT_BUNDLE_IDENTIFIER = com.OP.ClipSyncTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		C1D5A0012EFA00000000000A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.6;
+				PRODUCT_BUNDLE_IDENTIFIER = com.OP.ClipSyncTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -540,6 +629,15 @@
 			buildConfigurations = (
 				BF1CFB8E2E887C7700B7A454 /* Debug */,
 				BF1CFB8F2E887C7700B7A454 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C1D5A0012EFA000000000009 /* Build configuration list for PBXNativeTarget "ClipSyncTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C1D5A0012EFA000000000008 /* Debug */,
+				C1D5A0012EFA00000000000A /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

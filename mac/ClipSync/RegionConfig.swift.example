@@ -27,6 +27,17 @@ struct RegionConfig {
       
         return nil
     }
+
+    /// Returns the regional Firebase Cloud Functions HTTPS base URL for ClipSync Cloud Fallback.
+    nonisolated static func cloudTransferBaseURL(for region: String) -> URL {
+        if let override = UserDefaults.standard.string(forKey: "cloud_transfer_base_url"),
+           !override.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let url = URL(string: override) {
+            return url
+        }
+        let projectId = (region == REGION_US) ? US.projectID : "YOUR_INDIA_PROJECT_ID"
+        return URL(string: "https://us-central1-\(projectId).cloudfunctions.net/cloudTransfer")!
+    }
 }
 
 struct Secrets {

@@ -1,6 +1,6 @@
 // ClipboardItem.swift
 // Value type representing a single clipboard sync event (sent or received).
-// Used to populate the history list in HomeScreen.
+// Used to populate clipboard history views.
 
 import Foundation
 
@@ -36,10 +36,14 @@ struct ClipboardItem: Identifiable, Equatable {
         self.filePath = filePath
     }
 
-    /// Relative time string for display in the clipboard history list.
-    var timeAgo: String {
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: timestamp, relativeTo: Date())
+        return formatter
+    }()
+
+    /// Relative time string for display in the clipboard history list.
+    var timeAgo: String {
+        Self.relativeFormatter.localizedString(for: timestamp, relativeTo: Date())
     }
 }

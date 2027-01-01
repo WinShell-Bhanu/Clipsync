@@ -67,7 +67,7 @@ fun DiagnosticConsoleScreen(
     val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
-        viewModel.runDiagnostics(context)
+        viewModel.runDiagnostics(context.applicationContext)
     }
 
     // Auto-scroll to bottom as new lines appear

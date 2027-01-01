@@ -418,6 +418,7 @@ private fun BluetoothActionButton(
         label = "buttonScale"
     )
 
+    val view = androidx.compose.ui.platform.LocalView.current
     Box(
         modifier = Modifier
             .graphicsLayer {
@@ -445,7 +446,10 @@ private fun BluetoothActionButton(
             .clickable(
                 indication = null,
                 interactionSource = interactionSource,
-                onClick = onClick
+                onClick = {
+                    HapticUtil.performVirtualKeyHaptic(view)
+                    onClick()
+                }
             ),
         contentAlignment = Alignment.Center
     ) {

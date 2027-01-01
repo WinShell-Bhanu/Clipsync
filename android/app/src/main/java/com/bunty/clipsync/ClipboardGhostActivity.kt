@@ -2,9 +2,11 @@ package com.bunty.clipsync
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,47 +17,22 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * An invisible, zero-UI [Activity] that acts as a proxy for clipboard operations on Android 10+.
- *
- * Android 10 (API 29) introduced a hard restriction: only the app whose window is currently
- * in the foreground may read the system clipboard. [ClipboardAccessibilityService] and other
- * background components therefore cannot access clipboard content directly. This Activity
- * sidesteps the restriction by briefly obtaining a foreground window, performing the clipboard
- * read or write, and then immediately dismissing itself — all without ever drawing a visible
- * pixel on screen.
- *
- * Supported operations:
- *  - [ACTION_WRITE]: Writes the string supplied via [EXTRA_CLIP_TEXT] to the system clipboard.
- *    Executed as soon as the Activity is created, then the Activity finishes.
- *  - [ACTION_READ]:  Reads the current primary clip from the system clipboard. The actual read
- *    is intentionally deferred to [onResume] to guarantee the window has acquired foreground
- *    focus before [ClipboardManager.getPrimaryClip] is called. The result is forwarded to
- *    [ClipboardAccessibilityService.onClipboardRead] for deduplication and Firestore upload.
- *
- * A 2-second hard timeout ([SAFETY_TIMEOUT_MS]) ensures the Activity always finishes even if
- * an unexpected error or lifecycle anomaly prevents the normal code path from running.
- * [FLAG_ACTIVITY_SINGLE_TOP] allows an existing instance to be reused rather than stacking
- * multiple invisible Activity instances on top of each other.
+ * Invisible proxy [Activity] for clipboard reads/writes on Android 10+, where only a
+ * focused foreground window can access the system clipboard.
  */
 class ClipboardGhostActivity : Activity() {
 
-    // Ensures the clipboard is read at most once per Activity instance across onCreate/onResume.
     private var hasReadClipboard = false
-    // Guards against calling finish() more than once, which would throw IllegalStateException.
     private var hasFinished = false
-    // All posts to this handler run on the main thread; used exclusively for the safety timeout.
     private val safetyHandler = Handler(Looper.getMainLooper())
     private val scope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main
     )
 
-    /**
-     * Dead-man's-switch runnable posted via [safetyHandler] at creation time. If [finishSafely]
-     * has not been called within [SAFETY_TIMEOUT_MS] milliseconds, this fires and force-finishes
-     * the Activity, preventing it from lingering invisibly in the background indefinitely.
-     */
+    // Dead-man's-switch so the invisible activity never lingers if focus callbacks stall.
     private val safetyTimeout = Runnable {
         if (!hasFinished) {
             Log.w(TAG, "Safety timeout triggered - force finishing activity")
@@ -66,77 +43,106 @@ class ClipboardGhostActivity : Activity() {
     companion object {
         private const val TAG = "ClipboardGhost"
 
-        /**
-         * Maximum lifetime of this Activity in milliseconds. If [finishSafely] has not been
-         * called by the time this elapses, [safetyTimeout] fires and force-finishes the Activity.
-         */
         private const val SAFETY_TIMEOUT_MS = 2000L
+        // Extended timeout while streaming a large clipboard image to cacheDir on Dispatchers.IO.
+        private const val IMAGE_COPY_SAFETY_TIMEOUT_MS = 8000L
+        private const val IMAGE_COPY_BUFFER_BYTES = 64 * 1024
+        private val stagingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        /** Intent extra key carrying the plain-text string to write to the clipboard. */
         const val EXTRA_CLIP_TEXT = "extra_clip_text"
-
-        /**
-         * Intent extra key carrying the absolute path of a staged image file.
-         * Used when the payload is a `[IMAGE_PAYLOAD]:` string that exceeds Android's
-         * ~1MB Binder IPC limit and cannot be passed directly in an Intent extra.
-         */
+        // Used instead of inline Base64 extras to stay under Android's ~1MB Binder limit.
         const val EXTRA_IMAGE_FILE_PATH = "extra_image_file_path"
+        // Used when incoming plain text exceeds safe inline Intent extra size.
+        const val EXTRA_TEXT_FILE_PATH = "extra_text_file_path"
+        internal const val MAX_INLINE_CLIP_TEXT_BYTES = 128 * 1024
+        private const val SENSITIVE_EXTRA_KEY = "android.content.extra.IS_SENSITIVE"
 
-        /** Intent action requesting a clipboard read; the actual read is deferred to [onResume]. */
         const val ACTION_READ  = "action_read"
-
-        /** Intent action requesting a clipboard write using the text supplied in [EXTRA_CLIP_TEXT]. */
         const val ACTION_WRITE = "action_write"
 
-        /**
-         * Convenience factory that starts a ghost Activity to write [text] to the clipboard.
-         *
-         * For large [IMAGE_PAYLOAD] strings the bytes are staged to a temp file first so that
-         * the path (not the ~multi-MB payload) travels through the Binder IPC. This avoids the
-         * hard ~1MB Binder transaction limit that causes a silent TransactionTooLargeException.
-         *
-         * @param context Any valid [Context] from which the Activity can be started.
-         * @param text    Plain-text string or `[IMAGE_PAYLOAD]:base64` image payload.
-         */
+        internal fun isSensitiveClip(description: ClipDescription?): Boolean {
+            val extras = description?.extras ?: return false
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
+            } else {
+                extras.getBoolean(SENSITIVE_EXTRA_KEY, false)
+            }
+        }
+
         fun copyToClipboard(context: Context, text: String) {
+            ClipboardAccessibilityService.suppressOutboundDetection()
+            val appCtx = context.applicationContext
+            if (text.startsWith("[IMAGE_PAYLOAD]:")) {
+                // Decode Base64 and stage bytes to disk on Dispatchers.IO so large images
+                // never block the caller/main thread or exceed Android's ~1MB Binder limit.
+                stagingScope.launch {
+                    runCatching {
+                        cleanupOldStagedImages(appCtx)
+                        val base64 = text.removePrefix("[IMAGE_PAYLOAD]:")
+                        val imageBytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+                        val stageDir = java.io.File(appCtx.cacheDir, "clipboard_images")
+                        if (!stageDir.exists()) stageDir.mkdirs()
+                        val stageFile = java.io.File(stageDir, "staged_image_${System.currentTimeMillis()}.jpg")
+                        stageFile.writeBytes(imageBytes)
+                        ClipboardAccessibilityService.suppressOutboundDetection()
+                        val intent = Intent(appCtx, ClipboardGhostActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                            action = ACTION_WRITE
+                            putExtra(EXTRA_IMAGE_FILE_PATH, stageFile.absolutePath)
+                        }
+                        appCtx.startActivity(intent)
+                    }.onFailure { error ->
+                        Log.e(TAG, "Unable to stage/launch ghost activity for image write", error)
+                    }
+                }
+                return
+            }
+
+            if (text.length > MAX_INLINE_CLIP_TEXT_BYTES / 3 &&
+                text.toByteArray(Charsets.UTF_8).size > MAX_INLINE_CLIP_TEXT_BYTES
+            ) {
+                stagingScope.launch {
+                    runCatching {
+                        cleanupOldStagedImages(appCtx)
+                        val stageDir = java.io.File(appCtx.cacheDir, "clipboard_text")
+                        if (!stageDir.exists()) stageDir.mkdirs()
+                        val stageFile = java.io.File(stageDir, "staged_text_${System.currentTimeMillis()}.txt")
+                        stageFile.writeText(text, Charsets.UTF_8)
+                        ClipboardAccessibilityService.suppressOutboundDetection()
+                        val intent = Intent(appCtx, ClipboardGhostActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                            action = ACTION_WRITE
+                            putExtra(EXTRA_TEXT_FILE_PATH, stageFile.absolutePath)
+                        }
+                        appCtx.startActivity(intent)
+                    }.onFailure { error ->
+                        Log.e(TAG, "Unable to stage/launch ghost activity for large text write", error)
+                    }
+                }
+                return
+            }
+
             runCatching {
-                val intent = Intent(context, ClipboardGhostActivity::class.java).apply {
+                val intent = Intent(appCtx, ClipboardGhostActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_NO_ANIMATION or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP or
                             Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
                     action = ACTION_WRITE
-
-                    if (text.startsWith("[IMAGE_PAYLOAD]:")) {
-                        // Stage bytes to disk; pass only the file path in the Intent to avoid
-                        // the ~1MB Binder transaction limit (TransactionTooLargeException).
-                        val base64 = text.removePrefix("[IMAGE_PAYLOAD]:")
-                        val imageBytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
-                        val stageDir = java.io.File(context.cacheDir, "clipboard_images")
-                        if (!stageDir.exists()) stageDir.mkdirs()
-                        val stageFile = java.io.File(stageDir, "staged_image_${System.currentTimeMillis()}.jpg")
-                        stageFile.writeBytes(imageBytes)
-                        putExtra(EXTRA_IMAGE_FILE_PATH, stageFile.absolutePath)
-                    } else {
-                        putExtra(EXTRA_CLIP_TEXT, text)
-                    }
+                    putExtra(EXTRA_CLIP_TEXT, text)
                 }
-                context.startActivity(intent)
+                appCtx.startActivity(intent)
             }.onFailure { error ->
                 Log.e(TAG, "Unable to launch ghost activity for clipboard write", error)
             }
         }
 
-        /**
-         * Convenience factory that starts a ghost Activity to read the current clipboard.
-         *
-         * The read operation is deferred to [onResume] so the Activity's window has fully
-         * acquired foreground focus before [ClipboardManager.getPrimaryClip] is called.
-         * The result is forwarded to [ClipboardAccessibilityService.onClipboardRead] for
-         * deduplication and Firestore upload to the paired Mac.
-         *
-         * @param context Any valid [Context] from which the Activity can be started.
-         */
         fun readFromClipboard(context: Context) {
             runCatching {
                 val intent = Intent(context, ClipboardGhostActivity::class.java).apply {
@@ -153,6 +159,7 @@ class ClipboardGhostActivity : Activity() {
         }
 
         fun copyImageFileToClipboard(context: Context, filePath: String) {
+            ClipboardAccessibilityService.suppressOutboundDetection()
             runCatching {
                 val intent = Intent(context, ClipboardGhostActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -169,60 +176,40 @@ class ClipboardGhostActivity : Activity() {
         }
 
         fun cleanupOldStagedImages(context: Context, maxAgeMs: Long = 60 * 60 * 1000L) {
-            val stageDir = java.io.File(context.cacheDir, "clipboard_images")
             val cutoff = System.currentTimeMillis() - maxAgeMs
-            stageDir.listFiles()?.forEach { file ->
+            java.io.File(context.cacheDir, "clipboard_images").listFiles()?.forEach { file ->
+                if (file.lastModified() < cutoff) file.delete()
+            }
+            java.io.File(context.cacheDir, "clipboard_text").listFiles()?.forEach { file ->
+                if (file.lastModified() < cutoff) file.delete()
+            }
+            context.cacheDir.listFiles { file -> file.name.startsWith("clip_img_") }?.forEach { file ->
                 if (file.lastModified() < cutoff) file.delete()
             }
         }
     }
 
-    /**
-     * Suppresses all open-transition animations so the Activity is invisible to the user,
-     * arms the 2-second safety timeout, then immediately dispatches to [handleIntent].
-     * For write operations, the work is done and the Activity finishes before [onResume].
-     */
     override fun onCreate(savedInstanceState: Bundle?) {
-        // ── Prevent keyboard flicker ──────────────────────────────────────────
-        // FLAG_ALT_FOCUSABLE_IM: this window can acquire focus without the IMM
-        // interpreting it as a reason to hide the soft keyboard. Without this flag,
-        // the IMM sees a non-input-field window claiming focus and immediately hides
-        // the keyboard, then shows it again when we finish — causing the visible flicker.
-        // SOFT_INPUT_STATE_UNCHANGED: belt-and-suspenders lock so the IME state
-        // is completely frozen for the lifetime of this window.
+        // Prevent the IME from hiding/re-showing while this non-input window briefly gains focus.
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED)
 
         super.onCreate(savedInstanceState)
         disableOpenAnimation()
 
-        // Post the safety net immediately; finishSafely() will cancel it in the happy path.
         safetyHandler.postDelayed(safetyTimeout, SAFETY_TIMEOUT_MS)
         handleIntent(intent)
     }
 
-    /**
-     * Invoked when a new Intent arrives while this Activity sits at the top of the task stack
-     * (possible because [FLAG_ACTIVITY_SINGLE_TOP] is set). Updates the stored intent and
-     * re-dispatches to [handleIntent] to handle the new request without creating a new instance.
-     */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIntent(intent)
     }
 
-    /**
-     * At this point the Activity's window is visible and has foreground focus, satisfying
-     * Android 10's prerequisite for clipboard reads. For [ACTION_READ] intents the clipboard
-     * access is deferred here (rather than [onCreate]) to guarantee focus is held before
-     * [ClipboardManager.getPrimaryClip] is invoked. The read is posted to the view hierarchy
-     * for one additional frame to let window focus fully settle.
-     */
     override fun onResume() {
         super.onResume()
-        // Actual read happens in onWindowFocusChanged to guarantee focus + allow
-        // the source app time to finish writing image data to the clipboard.
+        // Clipboard access runs in onWindowFocusChanged once focus is guaranteed.
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -241,33 +228,59 @@ class ClipboardGhostActivity : Activity() {
                     }
                 }
                 ACTION_WRITE -> {
-                    val imageFilePath = intent.getStringExtra(EXTRA_IMAGE_FILE_PATH)
-                    val text = intent.getStringExtra(EXTRA_CLIP_TEXT)
-                    when {
-                        imageFilePath != null -> writeImageFileToClipboard(imageFilePath)
-                        !text.isNullOrEmpty() -> copyTextToClipboard(text)
-                    }
-                    finishSafely()
+                    executeWriteIntentAndFinish(intent)
                 }
             }
         }
     }
 
-    /**
-     * Routes the incoming intent to the appropriate clipboard operation:
-     *
-     * - [ACTION_WRITE]: Does nothing here, defers to [onWindowFocusChanged] where we have focus.
-     * - [ACTION_READ]:  Resets [hasReadClipboard] so the deferred read runs in [onWindowFocusChanged].
-     * - Unknown action: Finishes immediately without touching the clipboard.
-     */
+    private fun executeWriteIntentAndFinish(writeIntent: Intent) {
+        val imageFilePath = writeIntent.getStringExtra(EXTRA_IMAGE_FILE_PATH)
+        val textFilePath = writeIntent.getStringExtra(EXTRA_TEXT_FILE_PATH)
+        val text = writeIntent.getStringExtra(EXTRA_CLIP_TEXT)
+        when {
+            imageFilePath != null -> {
+                writeImageFileToClipboard(imageFilePath)
+                finishSafely()
+            }
+            textFilePath != null -> {
+                safetyHandler.removeCallbacks(safetyTimeout)
+                safetyHandler.postDelayed(safetyTimeout, IMAGE_COPY_SAFETY_TIMEOUT_MS)
+                scope.launch {
+                    val file = java.io.File(textFilePath)
+                    try {
+                        val loaded = withContext(Dispatchers.IO) {
+                            if (file.exists() && file.length() > 0L) file.readText(Charsets.UTF_8) else ""
+                        }
+                        if (loaded.isNotEmpty()) {
+                            copyTextToClipboard(loaded)
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to read staged clipboard text file", e)
+                    } finally {
+                        withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                        finishSafely()
+                    }
+                }
+            }
+            !text.isNullOrEmpty() -> {
+                copyTextToClipboard(text)
+                finishSafely()
+            }
+            else -> finishSafely()
+        }
+    }
+
     private fun handleIntent(incomingIntent: Intent?) {
         when (incomingIntent?.action) {
             ACTION_WRITE -> {
-                // Focus is required in Android 10+ for clipboard writes. Defers to onWindowFocusChanged.
+                // If already focused (e.g. via onNewIntent), onWindowFocusChanged will not fire again.
+                if (hasWindowFocus() && !hasFinished) {
+                    executeWriteIntentAndFinish(incomingIntent)
+                }
             }
 
             ACTION_READ -> {
-                // Reset the guard flag so onWindowFocusChanged() triggers the deferred clipboard read.
                 hasReadClipboard = false
             }
 
@@ -277,14 +290,14 @@ class ClipboardGhostActivity : Activity() {
         }
     }
 
-    /**
-     * Reads the primary clip from [ClipboardManager] and forwards the text to
-     * [ClipboardAccessibilityService.onClipboardRead], which owns deduplication logic and
-     * uploads the content to Firestore for the paired Mac to consume.
-     * [finishSafely] is always called in the finally block to guarantee the Activity exits.
-     */
-    private fun readClipboardAndFinish() {
+    private suspend fun readClipboardAndFinish() {
         try {
+            if (!DeviceManager.isSyncToMacEnabled(this) ||
+                ClipboardAccessibilityService.isOutboundSuppressed()
+            ) {
+                return
+            }
+
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
             if (!clipboard.hasPrimaryClip()) {
@@ -293,6 +306,11 @@ class ClipboardGhostActivity : Activity() {
 
             val clipData = clipboard.primaryClip
             if (clipData == null || clipData.itemCount == 0) {
+                return
+            }
+
+            // Never read or sync sensitive content (passwords/secrets marked by password managers).
+            if (isSensitiveClip(clipData.description)) {
                 return
             }
 
@@ -307,31 +325,52 @@ class ClipboardGhostActivity : Activity() {
             }
 
             if (isImage && uri != null) {
-                // Read the image bytes NOW while we still hold clipboard focus + a valid
-                // URI grant. If we pass the URI to LocalSyncManager and wait for BLE
-                // IP resolution (up to 8 s), the URI may expire and the stream open fails.
+                if (!DeviceManager.isAutoSyncScreenshotsEnabled(this)) {
+                    return
+                }
+                // Stream image bytes on Dispatchers.IO while this activity still holds a valid
+                // clipboard URI grant. Extend the safety timeout so large photos finish cleanly.
+                safetyHandler.removeCallbacks(safetyTimeout)
+                safetyHandler.postDelayed(safetyTimeout, IMAGE_COPY_SAFETY_TIMEOUT_MS)
+                var tmpFile: java.io.File? = null
                 try {
-                    val extension = contentResolver.getType(uri)
-                        ?.substringAfterLast('/')?.substringBefore(';') ?: "png"
-                    val tmpFile = java.io.File(
-                        cacheDir,
-                        "clip_img_${System.currentTimeMillis()}.$extension"
-                    )
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        tmpFile.outputStream().use { output -> input.copyTo(output) }
+                    val createdFile = withContext(Dispatchers.IO) {
+                        val stageDir = java.io.File(cacheDir, "clipboard_images")
+                        if (!stageDir.exists()) stageDir.mkdirs()
+                        val extension = contentResolver.getType(uri)
+                            ?.substringAfterLast('/')?.substringBefore(';') ?: "png"
+                        val outFile = java.io.File(
+                            stageDir,
+                            "clip_img_${System.currentTimeMillis()}.$extension"
+                        )
+                        try {
+                            contentResolver.openInputStream(uri)?.use { input ->
+                                outFile.outputStream().use { output ->
+                                    input.copyTo(output, bufferSize = IMAGE_COPY_BUFFER_BYTES)
+                                }
+                            }
+                        } catch (e: Exception) {
+                            outFile.delete()
+                            throw e
+                        }
+                        outFile
                     }
-                    if (tmpFile.length() > 0) {
+                    tmpFile = createdFile
+                    if (createdFile.length() > 0 &&
+                        DeviceManager.isSyncToMacEnabled(this) &&
+                        !ClipboardAccessibilityService.isOutboundSuppressed()
+                    ) {
                         LocalSyncManager.onClipboardContent(
                             context = this,
                             content = "",
                             contentType = "image",
-                            file = tmpFile
+                            file = createdFile
                         )
                     } else {
-                        tmpFile.delete()
-                        Log.w(TAG, "Image temp file was empty — skipping")
+                        createdFile.delete()
                     }
                 } catch (e: Exception) {
+                    tmpFile?.delete()
                     Log.e(TAG, "Failed to read image from clipboard URI", e)
                 }
             } else if (text.isNotBlank()) {
@@ -345,32 +384,21 @@ class ClipboardGhostActivity : Activity() {
         }
     }
 
-    /**
-     * Writes [text] to the system clipboard as a plain-text [ClipData] item labelled
-     * "Copied Text". The label is required by the [ClipData] API but is not shown to users.
-     *
-     * @param text The string to place on the clipboard.
-     */
     private fun copyTextToClipboard(text: String) {
+        val previous = ClipboardAccessibilityService.recordSyncedClipboard(text)
         try {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            // Prevent loopback and log to history
-            ClipboardAccessibilityService.lastReadClipboardHash = ClipboardAccessibilityService.hashSHA256(text)
-            ClipboardAccessibilityService.lastSyncedContent = text
-            com.bunty.clipsync.db.HistoryRepository.getInstance(this).addReceived(text, "Text")
             clipboard.setPrimaryClip(ClipData.newPlainText("Copied Text", text))
+            com.bunty.clipsync.db.HistoryRepository.getInstance(this).addReceived(text, "Text")
         } catch (e: Exception) {
+            ClipboardAccessibilityService.restoreSyncedClipboard(text, previous)
             Log.e(TAG, "Failed to set clipboard", e)
         }
     }
 
-    /**
-     * Reads an already-decoded JPEG image from [filePath], generates a [FileProvider] URI,
-     * and places it on the system clipboard as an image [ClipData].
-     * The staged file is deleted after use regardless of success or failure.
-     */
     private fun writeImageFileToClipboard(filePath: String) {
         val imageFile = java.io.File(filePath)
+        var previous: Pair<String, String>? = null
         try {
             if (!imageFile.exists() || imageFile.length() == 0L) {
                 Log.e(TAG, "Staged image file missing or empty: $filePath")
@@ -382,23 +410,16 @@ class ClipboardGhostActivity : Activity() {
                 imageFile
             )
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            // Prevent loopback
-            ClipboardAccessibilityService.lastReadClipboardHash = ClipboardAccessibilityService.hashSHA256(filePath)
-            ClipboardAccessibilityService.lastSyncedContent = filePath
-            com.bunty.clipsync.db.HistoryRepository.getInstance(this).addReceived("[Image]", "Image")
+            previous = ClipboardAccessibilityService.recordSyncedClipboard(filePath)
             clipboard.setPrimaryClip(ClipData.newUri(contentResolver, "Copied Image", uri))
+            com.bunty.clipsync.db.HistoryRepository.getInstance(this).addReceived("[Image]", "Image")
         } catch (e: Exception) {
+            previous?.let { ClipboardAccessibilityService.restoreSyncedClipboard(filePath, it) }
             Log.e(TAG, "Failed to write image to clipboard", e)
         }
-        // File will be cleaned up lazily; we cannot delete it immediately because
-        // the system clipboard holds a reference to the URI until it is cleared.
+        // Cleaned up lazily because the clipboard holds a URI reference until replaced.
     }
 
-    /**
-     * Idempotent finish that cancels the pending safety timeout and calls [finish] exactly once.
-     * Multiple calls — e.g. from both a normal code path and the safety timeout firing
-     * simultaneously — are handled safely without risk of a double-finish crash.
-     */
     private fun finishSafely() {
         if (!hasFinished) {
             hasFinished = true
@@ -407,24 +428,17 @@ class ClipboardGhostActivity : Activity() {
         }
     }
 
-    /** Delegates to super then suppresses the close animation so the dismissal is invisible. */
     override fun finish() {
         super.finish()
         disableCloseAnimation()
     }
 
-    /** Cancels any pending handler callbacks on destruction to prevent handler memory leaks. */
     override fun onDestroy() {
         super.onDestroy()
         safetyHandler.removeCallbacks(safetyTimeout)
         scope.cancel()
     }
 
-    /**
-     * Removes the Activity open/enter transition animation so the launch is invisible.
-     * Uses the API-34+ [overrideActivityTransition] on modern devices and falls back to
-     * the deprecated [overridePendingTransition] on older API levels.
-     */
     private fun disableOpenAnimation() {
         if (android.os.Build.VERSION.SDK_INT >= 34) {
             overrideActivityTransition(android.app.Activity.OVERRIDE_TRANSITION_OPEN, 0, 0)
@@ -434,11 +448,6 @@ class ClipboardGhostActivity : Activity() {
         }
     }
 
-    /**
-     * Removes the Activity close/exit transition animation so the dismissal is invisible.
-     * Uses the API-34+ [overrideActivityTransition] on modern devices and falls back to
-     * the deprecated [overridePendingTransition] on older API levels.
-     */
     private fun disableCloseAnimation() {
         if (android.os.Build.VERSION.SDK_INT >= 34) {
             overrideActivityTransition(android.app.Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)

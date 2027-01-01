@@ -7,23 +7,33 @@ import AppKit
 import Combine
 import CryptoKit
 
-// Purpose: Protocol for OTP notification delegate
-// Responsibilities: Defines required properties for OTP notification handling
-// Usage: Implemented by AppDelegate to provide status item reference
 protocol OTPNotificationDelegate: AnyObject {
     var statusItem: NSStatusItem? { get }
 }
 
 
-// Purpose: Coordinator component that centralizes state, integration calls, and orchestration.
-// Responsibilities: Encapsulates otpnotification manager behavior for this feature area.
-// Usage: Start here to understand how this file contributes to app-level flow.
 class OTPNotificationManager: ObservableObject {
     static let shared = OTPNotificationManager()
     private var listener: ListenerRegistration?
     @Published var lastOTPCode: String? = nil
     @Published var showOTPIndicator = false
     private var lastOTPTime: Date?
+    private let listenStateLock = NSLock()
+    private var _shouldListen = false
+    private var shouldListen: Bool {
+        get {
+            listenStateLock.lock()
+            defer { listenStateLock.unlock() }
+            return _shouldListen
+        }
+        set {
+            listenStateLock.lock()
+            _shouldListen = newValue
+            listenStateLock.unlock()
+        }
+    }
+    private var indicatorDismissWorkItem: DispatchWorkItem?
+    private var bubbleDismissWorkItem: DispatchWorkItem?
 
 
     weak var delegate: OTPNotificationDelegate?
@@ -43,27 +53,22 @@ class OTPNotificationManager: ObservableObject {
     }
 
 
-    // Purpose: Initializes the type with required runtime state.
-    // Parameters: No parameters.
-    // Returns: New initialized instance.
-    // Notes: Keep initialization lightweight and defer heavy work when possible.
     private init() {}
 
 
-    // Purpose: Starts listening flow and required listeners.
-    // Parameters: retryCount.
-    // Returns: Void unless returned explicitly.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
     func startListening(retryCount: Int = 0) {
         guard UserDefaults.standard.string(forKey: "sync_mode") != "local" else {
             stopListening()
             return
         }
 
+        shouldListen = true
+
         guard let pairingId = PairingManager.shared.pairingId else {
             if retryCount < 5 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                    self?.startListening(retryCount: retryCount + 1)
+                    guard let self = self, self.shouldListen else { return }
+                    self.startListening(retryCount: retryCount + 1)
                 }
             }
             return
@@ -80,7 +85,12 @@ class OTPNotificationManager: ObservableObject {
 
                 if error != nil {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
-                        self?.startListening(retryCount: 0)
+                        guard let self = self, self.shouldListen else { return }
+                        guard UserDefaults.standard.string(forKey: "sync_mode") != "local" else {
+                            self.stopListening()
+                            return
+                        }
+                        self.startListening(retryCount: 0)
                     }
                     return
                 }
@@ -91,58 +101,77 @@ class OTPNotificationManager: ObservableObject {
                 let syncOTPs = UserDefaults.standard.object(forKey: "syncOTPs") as? Bool ?? true
                 guard syncOTPs else { return }
 
-                for document in documents {
-                    let data = document.data()
-
-                    if let timestamp = data["timestamp"] as? Timestamp {
-                        let age = Date().timeIntervalSince(timestamp.dateValue())
-
-                        if age < 30 {
-                            if let encryptedOTP = data["encryptedOTP"] as? String,
-                               let decryptedOTP = self.decrypt(encryptedOTP),
-                               self.lastOTPCode != decryptedOTP {
-                                self.handleOTPDetected(otpCode: decryptedOTP)
-                            }
-                        }
+                // Pick the single newest recent OTP document to avoid firing stale/duplicate bubbles.
+                let newestDoc = documents
+                    .compactMap { doc -> (date: Date, encryptedOTP: String)? in
+                        let data = doc.data()
+                        guard let timestamp = data["timestamp"] as? Timestamp,
+                              let encryptedOTP = data["encryptedOTP"] as? String else { return nil }
+                        return (timestamp.dateValue(), encryptedOTP)
                     }
+                    .filter { Date().timeIntervalSince($0.date) < 30 }
+                    .max(by: { $0.date < $1.date })
+
+                guard let newestDoc,
+                      let decryptedOTP = self.decrypt(newestDoc.encryptedOTP) else { return }
+
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.shouldListen else { return }
+                    guard self.lastOTPCode != decryptedOTP else { return }
+                    self.handleOTPDetected(otpCode: decryptedOTP)
                 }
             }
     }
 
 
-    // Purpose: Implements the handle otpdetected operation for this feature.
-    // Parameters: otpCode.
-    // Returns: Void unless returned explicitly.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
     private func handleOTPDetected(otpCode: String) {
-        DispatchQueue.main.async { [weak self] in
+        let apply = { [weak self] in
             guard let self = self else { return }
 
             let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(otpCode, forType: .string)
+            if pasteboard.string(forType: .string) != otpCode {
+                ClipboardManager.shared.writeToPasteboardAndSuppress(content: otpCode)
+            } else {
+                // Prevent ClipboardManager from echoing the received OTP back to Android or saving it in history.
+                ClipboardManager.shared.markPasteboardWrite(content: otpCode)
+            }
 
             self.lastOTPCode = otpCode
             self.lastOTPTime = Date()
             self.showOTPIndicator = true
 
             self.pingMenuBar(with: otpCode)
-            NSSound(named: "Tink")?.play()
+            let playSound = UserDefaults.standard.object(forKey: "otp_sound_enabled") as? Bool ?? true
+            if playSound {
+                NSSound(named: "Tink")?.play()
+            }
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+            self.indicatorDismissWorkItem?.cancel()
+            let indicatorWork = DispatchWorkItem { [weak self] in
                 self?.showOTPIndicator = false
             }
+            self.indicatorDismissWorkItem = indicatorWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: indicatorWork)
+        }
+
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
         }
     }
 
 
-    // Purpose: Implements the reshow last bubble operation for this feature.
-    // Parameters: No parameters.
-    // Returns: Void unless returned explicitly.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
     func reshowLastBubble() {
-        guard let otpCode = lastOTPCode, hasRecentOTP else { return }
-        pingMenuBar(with: otpCode)
+        let show = { [weak self] in
+            guard let self = self, let otpCode = self.lastOTPCode, self.hasRecentOTP else { return }
+            self.pingMenuBar(with: otpCode)
+        }
+        if Thread.isMainThread {
+            show()
+        } else {
+            DispatchQueue.main.async(execute: show)
+        }
     }
 
 
@@ -153,10 +182,6 @@ class OTPNotificationManager: ObservableObject {
     }
 
 
-    // Purpose: Implements the ping menu bar operation for this feature.
-    // Parameters: otpCode.
-    // Returns: Void unless returned explicitly.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
     private func pingMenuBar(with otpCode: String) {
         guard let appDelegate = self.delegate,
               let button = appDelegate.statusItem?.button else {
@@ -168,9 +193,11 @@ class OTPNotificationManager: ObservableObject {
             button?.contentTintColor = nil
         }
 
+        bubbleDismissWorkItem?.cancel()
+        bubbleDismissWorkItem = nil
+
         if let existingWindow = currentBubbleWindow {
-            existingWindow.contentView = nil
-            existingWindow.close()
+            existingWindow.cleanup()
             currentBubbleWindow = nil
         }
 
@@ -178,22 +205,19 @@ class OTPNotificationManager: ObservableObject {
         self.currentBubbleWindow = bubbleWindow
         bubbleWindow.makeKeyAndOrderFront(nil)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) { [weak self] in
-            if let window = self?.currentBubbleWindow {
-                window.contentView = nil
-                window.close()
+        let dismissWork = DispatchWorkItem { [weak self, weak bubbleWindow] in
+            bubbleWindow?.cleanup()
+            if self?.currentBubbleWindow === bubbleWindow {
+                self?.currentBubbleWindow = nil
             }
-            self?.currentBubbleWindow = nil
         }
+        bubbleDismissWorkItem = dismissWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5, execute: dismissWork)
 
         animateMenuBarIcon(button: button)
     }
 
 
-    // Purpose: Implements the animate menu bar icon operation for this feature.
-    // Parameters: button.
-    // Returns: Void unless returned explicitly.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
     private func animateMenuBarIcon(button: NSStatusBarButton) {
         let animation = CAKeyframeAnimation(keyPath: "transform.scale")
         animation.values = [1.0, 1.2, 0.9, 1.1, 1.0]
@@ -209,35 +233,28 @@ class OTPNotificationManager: ObservableObject {
     }
 
 
-    // Purpose: Stops listening flow and performs cleanup.
-    // Parameters: No parameters.
-    // Returns: Void unless returned explicitly.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
     func stopListening() {
+        shouldListen = false
         listener?.remove()
         listener = nil
+        indicatorDismissWorkItem?.cancel()
+        indicatorDismissWorkItem = nil
+        bubbleDismissWorkItem?.cancel()
+        bubbleDismissWorkItem = nil
     }
 
 
-    // Purpose: Finalizes the instance before deallocation.
-    // Parameters: No external parameters.
-    // Returns: Void.
-    // Notes: Release observers, timers, and retained resources here.
     deinit {
         stopListening()
     }
 
 
-    // Purpose: Implements the decrypt operation for this feature.
-    // Parameters: base64String.
-    // Returns: String?.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
     private func decrypt(_ base64String: String) -> String? {
         guard let data = Data(base64Encoded: base64String) else { return nil }
 
         do {
-            guard let secretHex = sharedSecretHex else { return nil }
-            let keyData = hexToData(hex: secretHex)
+            guard let secretHex = sharedSecretHex,
+                  let keyData = hexToData(hex: secretHex) else { return nil }
             let key = SymmetricKey(data: keyData)
             let sealedBox = try AES.GCM.SealedBox(combined: data)
             let decryptedData = try AES.GCM.open(sealedBox, using: key)
@@ -248,22 +265,21 @@ class OTPNotificationManager: ObservableObject {
     }
 
 
-    // Purpose: Implements the hex to data operation for this feature.
-    // Parameters: hex.
-    // Returns: Data.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
-    private func hexToData(hex: String) -> Data {
+    private func hexToData(hex: String) -> Data? {
+        let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count % 2 == 0 else { return nil }
         var data = Data()
-        var temp = ""
-        for char in hex {
-            temp.append(char)
-            if temp.count == 2 {
-                if let byte = UInt8(temp, radix: 16) {
-                    data.append(byte)
-                }
-                temp = ""
+        data.reserveCapacity(trimmed.count / 2)
+        var index = trimmed.startIndex
+        while index < trimmed.endIndex {
+            let nextIndex = trimmed.index(index, offsetBy: 2)
+            guard let byte = UInt8(trimmed[index..<nextIndex], radix: 16) else {
+                return nil
             }
+            data.append(byte)
+            index = nextIndex
         }
+        guard data.count == 16 || data.count == 24 || data.count == 32 else { return nil }
         return data
     }
 }

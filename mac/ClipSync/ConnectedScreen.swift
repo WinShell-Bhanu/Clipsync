@@ -10,7 +10,7 @@ import Lottie
 // MARK: - ConnectedScreen
 
 struct ConnectedScreen: View {
-    @StateObject private var pairingManagerr = PairingManager.shared
+    @ObservedObject private var pairingManagerr = PairingManager.shared
     @State private var navigateToFinal = false
 
 
@@ -67,14 +67,14 @@ struct ConnectedScreen: View {
                     .font(.custom("SF Pro", size: 17))
                     .fontWeight(.semibold)
                     .foregroundColor(.black)
+                    .frame(width: 132, height: 42)
+                    .background(
+                        RoundedRectangle(cornerRadius: 21, style: .continuous)
+                            .fill(Color.white.opacity(0.9))
+                            .shadow(color: Color.black.opacity(0.1), radius: 4, x: 0, y: 2)
+                    )
             }
-            .frame(width: 132, height: 42)
-            .background(
-                RoundedRectangle(cornerRadius: 21, style: .continuous)
-                    .fill(Color.white.opacity(0.9))
-                    .shadow(color: Color.black.opacity(0.1), radius: 4, x: 0, y: 2)
-            )
-            .buttonStyle(.plain)
+            .buttonStyle(TactileButtonStyle(pressedScale: 0.96, hoverScale: 1.02))
             .offset(y: 245 + buttonOffset)
             .opacity(buttonOpacity)
         }

@@ -3,35 +3,76 @@ import AppKit
 
 struct UpdateWindow: View {
     @ObservedObject private var updateManager = MacUpdateManager.shared
-    
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var upToDateAppeared = false
+
+    private var stateKey: String {
+        if updateManager.isDownloadComplete { return "ready" }
+        if updateManager.isDownloading { return "downloading" }
+        if updateManager.updateAvailable != nil { return "available" }
+        if updateManager.isUpToDate { return "upToDate" }
+        if updateManager.updateError != nil { return "error" }
+        return "loading"
+    }
+
+    private var headerIconName: String {
+        switch stateKey {
+        case "ready": return "arrow.down.circle.fill"
+        case "downloading": return "arrow.down.circle"
+        case "available": return "sparkles"
+        case "upToDate": return "checkmark.seal.fill"
+        case "error": return "exclamationmark.triangle.fill"
+        default: return "arrow.triangle.2.circlepath.circle.fill"
+        }
+    }
+
+    private var headerIconColor: Color {
+        switch stateKey {
+        case "upToDate": return .green
+        case "error": return .orange
+        default: return .accentColor
+        }
+    }
+
     var body: some View {
         VStack(spacing: 20) {
-            
+
             // Header Image/Icon
-            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+            Image(systemName: headerIconName)
                 .font(.system(size: 60))
-                .foregroundColor(.accentColor)
+                .foregroundColor(headerIconColor)
+                .contentTransition(.symbolEffect(.replace))
                 .padding(.top, 20)
-            
-            if updateManager.isDownloadComplete {
-                // STATE 3: Ready to Install
-                readyToInstallView
-            } else if updateManager.isDownloading {
-                // STATE 2: Downloading
-                downloadingView
-            } else if let release = updateManager.updateAvailable {
-                // STATE 1: Info (Download & Install)
-                infoView(release: release)
-            } else if updateManager.isUpToDate {
-                // STATE: Already up to date
-                upToDateView
-            } else if updateManager.updateError != nil {
-                // STATE Error
-                errorView
-            } else {
-                // Loading or up to date
-                loadingView
+                .animation(ClipSyncMotion.preferred(ClipSyncMotion.smooth, reduceMotion: reduceMotion), value: stateKey)
+
+            ZStack {
+                if updateManager.isDownloadComplete {
+                    // STATE 3: Ready to Install
+                    readyToInstallView
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                } else if updateManager.isDownloading {
+                    // STATE 2: Downloading
+                    downloadingView
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                } else if let release = updateManager.updateAvailable {
+                    // STATE 1: Info (Download & Install)
+                    infoView(release: release)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                } else if updateManager.isUpToDate {
+                    // STATE: Already up to date
+                    upToDateView
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                } else if updateManager.updateError != nil {
+                    // STATE Error
+                    errorView
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                } else {
+                    // Loading or up to date
+                    loadingView
+                        .transition(.opacity)
+                }
             }
+            .animation(ClipSyncMotion.preferred(ClipSyncMotion.smooth, reduceMotion: reduceMotion), value: stateKey)
         }
         .padding(30)
         .frame(width: 400, height: 450)
@@ -95,9 +136,13 @@ struct UpdateWindow: View {
                 .frame(width: 250)
                 .padding(.top, 20)
             
-            Text("\(Int(updateManager.downloadProgress * 100))%")
+            let pct = Int(updateManager.downloadProgress * 100)
+            Text("\(pct)%")
                 .font(.subheadline)
+                .monospacedDigit()
                 .foregroundColor(.secondary)
+                .contentTransition(.numericText(value: Double(pct)))
+                .animation(ClipSyncMotion.snappy, value: pct)
             
             Spacer()
         }
@@ -156,10 +201,18 @@ struct UpdateWindow: View {
             
             Spacer()
             
-            Button("Close") {
-                UpdateWindowController.shared.closeWindow()
+            HStack(spacing: 12) {
+                Button("Close") {
+                    UpdateWindowController.shared.closeWindow()
+                }
+                .controlSize(.large)
+
+                Button("Retry") {
+                    updateManager.checkForUpdate(manual: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
             }
-            .controlSize(.large)
         }
     }
     
@@ -179,6 +232,8 @@ struct UpdateWindow: View {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 44))
                 .foregroundColor(.green)
+                .symbolEffect(.bounce, value: upToDateAppeared)
+                .onAppear { upToDateAppeared = true }
             
             Text("You're Up to Date!")
                 .font(.title2)
@@ -203,7 +258,7 @@ struct UpdateWindow: View {
 
 // MARK: - Window Controller
 
-class UpdateWindowController: NSObject {
+class UpdateWindowController: NSObject, NSWindowDelegate {
     static let shared = UpdateWindowController()
     private var window: NSWindow?
     
@@ -228,6 +283,7 @@ class UpdateWindowController: NSObject {
         newWindow.titlebarAppearsTransparent = true
         newWindow.isMovableByWindowBackground = true
         newWindow.isReleasedWhenClosed = false
+        newWindow.delegate = self
         newWindow.contentViewController = hostingController
         newWindow.center()
         
@@ -239,5 +295,11 @@ class UpdateWindowController: NSObject {
     func closeWindow() {
         window?.close()
         window = nil
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === window {
+            window = nil
+        }
     }
 }

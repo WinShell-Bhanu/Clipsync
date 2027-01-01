@@ -15,14 +15,13 @@ import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -115,53 +114,64 @@ class ConnectionDiagnostics(private val context: Context) {
     }
 
     private suspend fun testBlePing(): DiagnosticResult {
-        return suspendCancellableCoroutine { cont ->
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(c: Context?, intent: Intent?) {
-                    if (intent?.action == "com.bunty.clipsync.DIAGNOSTIC_ACK") {
-                        try { context.unregisterReceiver(this) } catch (e: Exception) {}
-                        if (cont.isActive) {
-                            cont.resume(DiagnosticResult("BLE Ping", DiagnosticResult.Status.PASS, "Mac received ping and ACKed"))
+        val appContext = context.applicationContext
+        val receiverRef = arrayOfNulls<BroadcastReceiver>(1)
+        fun unregisterSafely() {
+            receiverRef[0]?.let {
+                try { appContext.unregisterReceiver(it) } catch (_: Exception) {}
+                receiverRef[0] = null
+            }
+        }
+
+        return withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine { cont ->
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(c: Context?, intent: Intent?) {
+                        if (intent?.action == "com.bunty.clipsync.DIAGNOSTIC_ACK") {
+                            unregisterSafely()
+                            if (cont.isActive) {
+                                cont.resume(DiagnosticResult("BLE Ping", DiagnosticResult.Status.PASS, "Mac received ping and ACKed"))
+                            }
                         }
                     }
                 }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(receiver, IntentFilter("com.bunty.clipsync.DIAGNOSTIC_ACK"), Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                context.registerReceiver(receiver, IntentFilter("com.bunty.clipsync.DIAGNOSTIC_ACK"))
-            }
+                receiverRef[0] = receiver
+                cont.invokeOnCancellation { unregisterSafely() }
 
-            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
-            @Suppress("DEPRECATION")
-            val localIpStr = intToIp(wm.connectionInfo.ipAddress)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appContext.registerReceiver(receiver, IntentFilter("com.bunty.clipsync.DIAGNOSTIC_ACK"), Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    appContext.registerReceiver(receiver, IntentFilter("com.bunty.clipsync.DIAGNOSTIC_ACK"))
+                }
 
-            val ping = WakeupPing(
-                localIp = localIpStr,
-                payloadSize = 0,
-                payloadType = "diagnostic",
-                isDiagnostic = true
-            )
-            
-            WakeupPingSender.send(context, ping,
-                onSent = { _, _ ->
-                    // Just wait for ACK via BroadcastReceiver
-                },
-                onFailed = { msg ->
-                    try { context.unregisterReceiver(receiver) } catch (e: Exception) {}
-                    if (cont.isActive) {
-                        cont.resume(DiagnosticResult("BLE Ping", DiagnosticResult.Status.FAIL, "Failed: $msg"))
+                val wm = appContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+                @Suppress("DEPRECATION")
+                val localIpStr = intToIp(wm.connectionInfo.ipAddress)
+
+                val ping = WakeupPing(
+                    localIp = localIpStr,
+                    payloadSize = 0,
+                    payloadType = "diagnostic",
+                    isDiagnostic = true
+                )
+
+                WakeupPingSender.send(
+                    appContext,
+                    ping,
+                    onSent = { _, _ ->
+                        // Wait for ACK via BroadcastReceiver
+                    },
+                    onFailed = { msg ->
+                        unregisterSafely()
+                        if (cont.isActive) {
+                            cont.resume(DiagnosticResult("BLE Ping", DiagnosticResult.Status.FAIL, "Failed: $msg"))
+                        }
                     }
-                }
-            )
-
-            CoroutineScope(Dispatchers.IO).launch {
-                delay(8000)
-                if (cont.isActive) {
-                    try { context.unregisterReceiver(receiver) } catch (e: Exception) {}
-                    cont.resume(DiagnosticResult("BLE Ping", DiagnosticResult.Status.FAIL, "Timed out waiting for Mac ACK"))
-                }
+                )
             }
+        } ?: run {
+            unregisterSafely()
+            DiagnosticResult("BLE Ping", DiagnosticResult.Status.FAIL, "Timed out waiting for Mac ACK")
         }
     }
 
@@ -174,20 +184,19 @@ class ConnectionDiagnostics(private val context: Context) {
 
         return withContext(Dispatchers.IO) {
             try {
-                val socket = Socket()
-                socket.connect(InetSocketAddress(macIp, macPort), 3000)
-                
-                // Write 24 byte header
-                val dos = DataOutputStream(socket.getOutputStream())
-                dos.writeInt(0x434C5359) // Magic: "CLSY"
-                dos.writeByte(1) // version
-                dos.writeByte(0x99) // typeCode for diagnostic
-                dos.writeShort(0) // reserved
-                dos.writeLong(0L) // totalSize
-                dos.writeLong(0L) // chunkSize
-                dos.flush()
-                
-                socket.close()
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(macIp, macPort), 3000)
+
+                    // Write 24 byte header
+                    val dos = DataOutputStream(socket.getOutputStream())
+                    dos.writeInt(0x434C5359) // Magic: "CLSY"
+                    dos.writeByte(1) // version
+                    dos.writeByte(0x99) // typeCode for diagnostic
+                    dos.writeShort(0) // reserved
+                    dos.writeLong(0L) // totalSize
+                    dos.writeLong(0L) // chunkSize
+                    dos.flush()
+                }
                 DiagnosticResult("TCP Ping", DiagnosticResult.Status.PASS, "Successfully connected to $macIp:$macPort")
             } catch (e: Exception) {
                 DiagnosticResult("TCP Ping", DiagnosticResult.Status.FAIL, "Connection failed: ${e.message}")

@@ -31,4 +31,9 @@ object RegionConfig {
             else -> null // Default
         }
     }
+
+    fun getCloudTransferBaseUrl(region: String): String {
+        val projectId = if (region == REGION_US) US_PROJECT_ID else "YOUR_INDIA_PROJECT_ID"
+        return "https://us-central1-$projectId.cloudfunctions.net/cloudTransfer"
+    }
 }

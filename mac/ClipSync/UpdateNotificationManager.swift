@@ -27,9 +27,6 @@ class UpdateNotificationManager {
         defaults.set(downloadUrl, forKey: KEY_PENDING_URL)
         defaults.set(releaseNotes, forKey: KEY_PENDING_NOTES)
         defaults.set(true, forKey: KEY_HAS_PENDING)
-        defaults.synchronize()
-        
-
     }
     
     
@@ -52,7 +49,6 @@ class UpdateNotificationManager {
         defaults.removeObject(forKey: KEY_PENDING_URL)
         defaults.removeObject(forKey: KEY_PENDING_NOTES)
         defaults.set(false, forKey: KEY_HAS_PENDING)
-        defaults.synchronize()
     }
     
     

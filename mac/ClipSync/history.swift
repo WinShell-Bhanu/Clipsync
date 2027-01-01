@@ -81,7 +81,7 @@ struct NHSHistoryTab: View {
     ]
 
     var body: some View {
-        // ── Absolute positioning for reliable scroll on macOS ──
+        // Absolute positioning for reliable scrolling on macOS
         // Figma coordinates offset by +60px to clear the title bar controls (close/minimize/zoom).
         // ZStack lets us give the ScrollView an EXACT frame height so macOS fires scroll events.
         //
@@ -92,7 +92,7 @@ struct NHSHistoryTab: View {
 
         ZStack(alignment: .topLeading) {
 
-            // ── Search bar ── y=110, x=30, w=530, h=50
+            // Search bar
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 18, weight: .regular))  // Figma: 24dp icon
@@ -118,14 +118,20 @@ struct NHSHistoryTab: View {
                     )
 
                 if !searchText.isEmpty {
-                    Button { searchText = "" } label: {
+                    Button {
+                        withAnimation(ClipSyncMotion.snappy) {
+                            searchText = ""
+                        }
+                    } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 14))
-                            .foregroundColor(.black.opacity(0.3))
+                            .foregroundColor(.black.opacity(0.35))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileButtonStyle(pressedScale: 0.88, hoverOpacity: 0.75))
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
                 }
             }
+            .animation(ClipSyncMotion.snappy, value: searchText.isEmpty)
             .padding(.horizontal, 16)
             .frame(width: 530, height: 50)
             .background(
@@ -135,30 +141,31 @@ struct NHSHistoryTab: View {
             )
             .offset(x: 30, y: 110)
 
-            // ── Filter chips ── y=170, x=30, w=530, h=35
+            // Filter chips
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(HistoryFilter.allCases, id: \.self) { filter in
                         let isSelected = selectedFilter == filter
-                        Text(filter.rawValue)
-                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                            .foregroundColor(.black)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 5)
-                            .background(
-                                Capsule()
-                                    // Selected: slightly opaque white; unselected: lighter white
-                                    .fill(Color.white.opacity(isSelected ? 0.85 : 0.55))
-                                    .shadow(color: .black.opacity(0.1), radius: 8, x: 0, y: 2)
-                            )
-                            // No stroke overlay — removes edge distortion artifact
-                            .scaleEffect(isSelected ? 1.04 : 1.0)
-                            .animation(.spring(response: 0.28, dampingFraction: 0.65), value: isSelected)
-                            .onTapGesture {
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                                    selectedFilter = filter
-                                }
+                        Button {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.72)) {
+                                selectedFilter = filter
                             }
+                        } label: {
+                            Text(filter.rawValue)
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule()
+                                        // Selected: slightly opaque white; unselected: lighter white
+                                        .fill(Color.white.opacity(isSelected ? 0.88 : 0.55))
+                                        .shadow(color: .black.opacity(isSelected ? 0.14 : 0.08), radius: 8, x: 0, y: 2)
+                                )
+                        }
+                        .buttonStyle(TactileButtonStyle(pressedScale: 0.95, hoverOpacity: 0.92))
+                        .scaleEffect(isSelected ? 1.03 : 1.0)
+                        .animation(.spring(response: 0.28, dampingFraction: 0.72), value: isSelected)
                     }
                     .padding(.trailing, 4) // small gap after last chip
                 }
@@ -166,7 +173,7 @@ struct NHSHistoryTab: View {
             .frame(width: 530, height: 35)
             .offset(x: 30, y: 170)
 
-            // ── Cards scrollview ── y=210, x=30, w=530, explicit h=285
+            // Cards scroll view (explicit height for macOS scroll reliability)
             // Explicit height is critical: tells macOS exactly where the scroll viewport is.
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 5) {
@@ -181,6 +188,7 @@ struct NHSHistoryTab: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.top, 60)
+                        .transition(.opacity)
                     } else {
                         ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
                             let count = filteredItems.count
@@ -211,6 +219,7 @@ struct NHSHistoryTab: View {
                 }
                 .padding(.bottom, 95)
             }
+            .animation(ClipSyncMotion.smooth, value: filteredItems.isEmpty)
             .frame(width: 530, height: 365)   // explicit viewport — scroll fires reliably on macOS
             .mask(
                 LinearGradient(
@@ -240,6 +249,7 @@ struct NHSHistoryItemCard: View {
 
     // Icon box color from Figma node 316:143: rgba(183,183,224,0.4)
     private let iconBoxColor = Color(red: 0.718, green: 0.718, blue: 0.878).opacity(0.4)
+    @State private var feedbackLabel: String? = nil
 
     var body: some View {
         HStack(spacing: 14) {
@@ -268,11 +278,28 @@ struct NHSHistoryItemCard: View {
                                 .fill(iconBoxColor)
                         )
                     Spacer()
-                    // Timestamp
-                    Text(item.timeAgo)
-                        .font(.system(size: 12))
-                        .foregroundColor(Color(hex: "585555"))
+                    if let feedbackLabel {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .symbolEffect(.bounce, value: feedbackLabel)
+                            Text(feedbackLabel)
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundColor(Color(red: 0.12, green: 0.57, blue: 0.31))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color(red: 0.12, green: 0.57, blue: 0.31).opacity(0.14)))
+                        .transition(.scale(scale: 0.88).combined(with: .opacity))
+                    } else {
+                        // Timestamp
+                        Text(item.timeAgo)
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(hex: "585555"))
+                            .transition(.opacity)
+                    }
                 }
+                .animation(ClipSyncMotion.snappy, value: feedbackLabel)
 
                 // Content — masked until hover (OTP shows asterisks unless hovered)
                 Text(item.type == .otp ? (isHovered ? item.content : String(repeating: "*", count: item.content.isEmpty ? 6 : item.content.count)) : item.content)
@@ -280,6 +307,7 @@ struct NHSHistoryItemCard: View {
                     .foregroundColor(.black)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .contentTransition(.opacity)
                     .animation(.easeInOut(duration: 0.18), value: isHovered)
 
                 if !item.isSuccess {
@@ -311,8 +339,8 @@ struct NHSHistoryItemCard: View {
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, minHeight: 70)
         .background(
-            Color.white.opacity(isHovered ? 0.55 : 0.60)
-                .shadow(.inner(color: .white.opacity(0.3), radius: 1, x: 0, y: 1))
+            Color.white.opacity(isHovered ? 0.74 : 0.60)
+                .shadow(.inner(color: .white.opacity(0.35), radius: 1, x: 0, y: 1))
         )
         .onTapGesture {
             if item.type == .files || item.type == .screenshots {
@@ -321,23 +349,32 @@ struct NHSHistoryItemCard: View {
                     var isDir: ObjCBool = false
                     if FileManager.default.fileExists(atPath: fileUrl.path, isDirectory: &isDir) {
                         NSWorkspace.shared.activateFileViewerSelecting([fileUrl])
+                        triggerFeedback("Revealed")
                         return
                     }
                 } else if item.direction == "Received from Android" {
-                    // Fallback to searching Downloads folder
-                    if let downloadsUrl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+                    let found = (try? MacSettingsStore.withResolvedDownloadDirectory { downloadsUrl -> Bool in
                         let fileUrl = downloadsUrl.appendingPathComponent(item.content)
                         var isDir: ObjCBool = false
                         if FileManager.default.fileExists(atPath: fileUrl.path, isDirectory: &isDir) {
                             NSWorkspace.shared.activateFileViewerSelecting([fileUrl])
-                            return
+                            return true
                         }
+                        return false
+                    }) ?? false
+                    if found {
+                        triggerFeedback("Revealed")
+                        return
                     }
                 }
             }
-            // For text/links/OTP, copy to clipboard
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(item.content, forType: .string)
+            // Do not overwrite pasteboard with placeholder text for image items without a file.
+            if item.type == .screenshots {
+                return
+            }
+            // For text/links/OTP, copy via ClipboardManager so it doesn't echo back to Android.
+            ClipboardManager.shared.copyFromHistory(item.content)
+            triggerFeedback("Copied")
         }
         .clipShape(
             .rect(
@@ -348,7 +385,20 @@ struct NHSHistoryItemCard: View {
             )
         )
         .scaleEffect(isHovered ? 1.008 : 1.0)
-        .animation(.spring(response: 0.22, dampingFraction: 0.7), value: isHovered)
+        .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isHovered)
+    }
+
+    private func triggerFeedback(_ label: String) {
+        withAnimation(ClipSyncMotion.snappy) {
+            feedbackLabel = label
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
+            if feedbackLabel == label {
+                withAnimation(ClipSyncMotion.fastExit) {
+                    feedbackLabel = nil
+                }
+            }
+        }
     }
 }
 

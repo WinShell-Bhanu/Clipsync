@@ -30,6 +30,13 @@ DerivedData/
 *.xg
 *.xcworkspace
 !default.xcworkspace
+!mac/ClipSync.xcodeproj/project.xcworkspace/
+mac/ClipSync.xcodeproj/project.xcworkspace/*
+!mac/ClipSync.xcodeproj/project.xcworkspace/xcshareddata/
+mac/ClipSync.xcodeproj/project.xcworkspace/xcshareddata/*
+!mac/ClipSync.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+mac/ClipSync.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/*
+!mac/ClipSync.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
 # Swift Package Manager
 .build/
@@ -48,6 +55,8 @@ captures/
 *.aab
 *.dex
 *.class
+.kotlin/
+*.hprof
 
 
 # Secrets (Important!)
@@ -59,9 +68,34 @@ RegionConfig.swift
 RegionConfig.kt
 Secrets.swift
 Secrets.kt
+Secrets.xcconfig
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+keystore.properties
+signing.properties
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*serviceAccount*.json
+*service-account*.json
+*firebase-adminsdk*.json
+.npmrc
+.netrc
+.dev.vars
 
 # Archives
 *.zip
+*.dmg
+*.pkg
 *.tar
 *.gz
 
@@ -71,6 +105,7 @@ notes/
 **/notes/
 **/docs/
 *.txt
+CLIPSYNC_FILE_SHARING_TECHNICAL_HANDOFF.md
 
 # Firebase
 .firebase/
@@ -96,5 +131,6 @@ android/app/release/
 
 # Missing IDE/Agent Caches
 .agents/
+.claude/settings.local.json
 android/.gradle_user_home/
 *.log

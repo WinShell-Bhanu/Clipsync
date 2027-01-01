@@ -18,7 +18,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,23 +81,46 @@ private fun PairingPageContent(
     // Collect scanning state
     val scanState by BLEScanner.state.collectAsState()
     
-    // Start scanning immediately when this page opens
+    // Start scanning immediately when this page opens, clearing any stale session state.
     LaunchedEffect(Unit) {
+        BLEConnector.reset()
         BLEScanner.reset()
-        BLEScanner.startScan(context)
+        BLEScanner.startScan(context.applicationContext)
+    }
+
+    // Ensure BLE scanning stops when leaving PairingPage via system Back or navigation.
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            BLEScanner.stopScan()
+        }
     }
 
     // Collect GATT connection state
     val connectionState by BLEConnector.state.collectAsState()
+    var hasNavigated by rememberSaveable { mutableStateOf(false) }
 
-    // Navigate to QR scan as soon as GATT read succeeds
+    // Navigate to local network verification once ECDH + SAS + persistence finishes
     LaunchedEffect(connectionState) {
-        if (connectionState is BLEConnector.ConnectionState.Connected) {
+        if (connectionState is BLEConnector.ConnectionState.Paired && !hasNavigated) {
+            hasNavigated = true
+            val paired = connectionState as BLEConnector.ConnectionState.Paired
+            android.util.Log.i(
+                "PairingPage",
+                BlePairingLog.format(
+                    event = "PAIRING_NAVIGATION_TRIGGERED",
+                    sid = paired.pairingId,
+                    state = "Paired(${paired.syncMode})",
+                    ok = true,
+                    error = "destination=connection"
+                )
+            )
             onConnected()
         }
     }
 
     val isConnecting = connectionState is BLEConnector.ConnectionState.Connecting
+    val awaitingConfirmation = connectionState as? BLEConnector.ConnectionState.AwaitingConfirmation
+    val isFinalizing = connectionState is BLEConnector.ConnectionState.Finalizing
     val errorMessage = (connectionState as? BLEConnector.ConnectionState.Failed)?.reason
     BoxWithConstraints(modifier = modifier) {
         val scale = min(
@@ -183,11 +209,15 @@ private fun PairingPageContent(
                     .clip(RoundedCornerShape(dp(24f)))
                     .background(Color.White.copy(alpha = 0.45f))
                     .border(dp(1f), Color.White.copy(alpha = 0.37f), RoundedCornerShape(dp(24f)))
-                    .clickable {
-                        BLEConnector.reset()
-                        BLEScanner.reset()
-                        onCancel()
-                    },
+                    .tactileClickable(
+                        pressedScale = 0.93f,
+                        haptic = HapticKind.UI,
+                        onClick = {
+                            BLEConnector.cancelPairing()
+                            BLEScanner.reset()
+                            onCancel()
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -349,19 +379,29 @@ private fun PairingPageContent(
                             }
         
                             // Connect Button
+                            val connectBtnColor by androidx.compose.animation.animateColorAsState(
+                                targetValue = if (isConnecting) Color(0xFF8A9BE8) else Color(0xFF546CD9),
+                                animationSpec = androidx.compose.animation.core.tween(180),
+                                label = "connect_btn_color"
+                            )
                             Box(
                                 modifier = Modifier
                                     .offset(x = dp(40f), y = dp(143f))
                                     .size(width = dp(226f), height = dp(46f))
-                                    .background(
-                                        color = if (isConnecting) Color(0xFF8A9BE8) else Color(0xFF546CD9),
-                                        shape = RoundedCornerShape(dp(14f))
+                                    .tactileClickable(
+                                        enabled = !isConnecting,
+                                        pressedScale = 0.96f,
+                                        haptic = HapticKind.VIRTUAL_KEY,
+                                        onClick = {
+                                            BLEConnector.reset()
+                                            BLEScanner.stopScan()
+                                            BLEConnector.connect(context, foundDevice.address)
+                                        }
                                     )
-                                    .clickable(enabled = !isConnecting) {
-                                        BLEConnector.reset()
-                                        BLEScanner.stopScan()
-                                        BLEConnector.connect(context, foundDevice.address)
-                                    },
+                                    .background(
+                                        color = connectBtnColor,
+                                        shape = RoundedCornerShape(dp(14f))
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                             if (isConnecting) {
@@ -396,19 +436,261 @@ private fun PairingPageContent(
                                 )
                             }
                         }
-        
-                            // Timeout / error message below the card
-                            if (errorMessage != null) {
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 6-Digit SAS Confirmation / Finalizing / Error Overlay ───────────────
+        if (awaitingConfirmation != null || isFinalizing || errorMessage != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .clickable(enabled = false) {},
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = dp(24f))
+                        .fillMaxWidth()
+                        .shadow(
+                            elevation = dp(24f),
+                            shape = RoundedCornerShape(dp(28f)),
+                            ambientColor = Color.Black.copy(alpha = 0.2f),
+                            spotColor = Color.Black.copy(alpha = 0.2f)
+                        )
+                        .clip(RoundedCornerShape(dp(28f)))
+                        .background(Color.White.copy(alpha = 0.92f))
+                        .border(dp(1.5f), Color.White, RoundedCornerShape(dp(28f)))
+                        .padding(horizontal = dp(24f), vertical = dp(28f)),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (isFinalizing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(dp(36f)),
+                            color = Color(0xFF546CD9),
+                            strokeWidth = dp(3f),
+                            strokeCap = StrokeCap.Round
+                        )
+                        Spacer(modifier = Modifier.height(dp(16f)))
+                        Text(
+                            text = "Finishing pairing…",
+                            fontSize = sp(18f),
+                            fontFamily = RobotoFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF1A2540)
+                        )
+                    } else if (errorMessage != null) {
+                        Text(
+                            text = "Pairing Failed",
+                            fontSize = sp(24f),
+                            fontFamily = RobotoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFB91010)
+                        )
+                        Spacer(modifier = Modifier.height(dp(10f)))
+                        Text(
+                            text = errorMessage,
+                            fontSize = sp(14f),
+                            fontFamily = RobotoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF374151),
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(dp(22f)))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(dp(12f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(dp(46f))
+                                    .tactileClickable(
+                                        pressedScale = 0.95f,
+                                        haptic = HapticKind.UI,
+                                        onClick = {
+                                            BLEConnector.reset()
+                                            BLEScanner.reset()
+                                            onCancel()
+                                        }
+                                    )
+                                    .clip(RoundedCornerShape(dp(14f)))
+                                    .background(Color(0xFFF3F4F6)),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text(
-                                    text = errorMessage,
+                                    text = "CANCEL",
+                                    fontSize = sp(14f),
+                                    fontFamily = RobotoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFB91010)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .height(dp(46f))
+                                    .tactileClickable(
+                                        pressedScale = 0.95f,
+                                        haptic = HapticKind.VIRTUAL_KEY,
+                                        onClick = {
+                                            BLEConnector.reset()
+                                            BLEScanner.reset()
+                                            BLEScanner.startScan(context)
+                                        }
+                                    )
+                                    .clip(RoundedCornerShape(dp(14f)))
+                                    .background(Color(0xFF546CD9)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "TRY AGAIN",
+                                    fontSize = sp(14f),
+                                    fontFamily = RobotoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    } else if (awaitingConfirmation != null) {
+                        Text(
+                            text = "Confirm Pairing Code",
+                            fontSize = sp(24f),
+                            fontFamily = RobotoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1A2540),
+                            letterSpacing = sp(-0.5f)
+                        )
+                        Spacer(modifier = Modifier.height(dp(6f)))
+                        Text(
+                            text = "Check that this code matches ${awaitingConfirmation.macName}",
+                            fontSize = sp(14f),
+                            fontFamily = RobotoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF4A5568),
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(dp(20f)))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(dp(20f)))
+                                .background(Color(0xFFE8EDFF))
+                                .border(dp(1f), Color(0xFFC7D2FE), RoundedCornerShape(dp(20f)))
+                                .padding(horizontal = dp(28f), vertical = dp(16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = awaitingConfirmation.sasCode,
+                                fontSize = sp(34f),
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1F3899),
+                                letterSpacing = sp(4f)
+                            )
+                        }
+
+                        if (awaitingConfirmation.modeMismatch) {
+                            Spacer(modifier = Modifier.height(dp(14f)))
+                            Text(
+                                text = "Confirming will switch to ${awaitingConfirmation.macSyncMode} mode to match your Mac.",
+                                fontSize = sp(12f),
+                                fontFamily = RobotoFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF8A5300),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(dp(12f)))
+                                    .background(Color(0xFFFFF4D6))
+                                    .padding(horizontal = dp(12f), vertical = dp(8f))
+                            )
+                        }
+
+                        if (awaitingConfirmation.localConfirmed && !awaitingConfirmation.remoteConfirmed) {
+                            Spacer(modifier = Modifier.height(dp(14f)))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(dp(8f))
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(dp(16f)),
+                                    color = Color(0xFF546CD9),
+                                    strokeWidth = dp(2f),
+                                    strokeCap = StrokeCap.Round
+                                )
+                                Text(
+                                    text = "Waiting for Mac to confirm…",
                                     fontSize = sp(13f),
                                     fontFamily = RobotoFontFamily,
                                     fontWeight = FontWeight.Medium,
-                                    color = Color(0xFFB91010),
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .offset(x = dp(20f), y = dp(196f))
-                                        .width(dp(268f))
+                                    color = Color(0xFF546CD9)
+                                )
+                            }
+                        } else if (awaitingConfirmation.remoteConfirmed && !awaitingConfirmation.localConfirmed) {
+                            Spacer(modifier = Modifier.height(dp(14f)))
+                            Text(
+                                text = "Mac confirmed — tap Confirm & Pair to finish.",
+                                fontSize = sp(13f),
+                                fontFamily = RobotoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF166534)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(dp(22f)))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(dp(12f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(dp(46f))
+                                    .tactileClickable(
+                                        pressedScale = 0.95f,
+                                        haptic = HapticKind.UI,
+                                        onClick = { BLEConnector.cancelPairing() }
+                                    )
+                                    .clip(RoundedCornerShape(dp(14f)))
+                                    .background(Color(0xFFF3F4F6)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "CANCEL",
+                                    fontSize = sp(14f),
+                                    fontFamily = RobotoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFB91010)
+                                )
+                            }
+                            val confirmColor by androidx.compose.animation.animateColorAsState(
+                                targetValue = if (awaitingConfirmation.localConfirmed) Color(0xFF8A9BE8) else Color(0xFF546CD9),
+                                animationSpec = androidx.compose.animation.core.tween(180),
+                                label = "confirm_pair_color"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .height(dp(46f))
+                                    .tactileClickable(
+                                        enabled = !awaitingConfirmation.localConfirmed,
+                                        pressedScale = 0.95f,
+                                        haptic = HapticKind.CONFIRM,
+                                        onClick = { BLEConnector.confirmPairing() }
+                                    )
+                                    .clip(RoundedCornerShape(dp(14f)))
+                                    .background(confirmColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ClipSyncCrossfadeText(
+                                    text = if (awaitingConfirmation.localConfirmed) "CONFIRMED" else "CONFIRM & PAIR",
+                                    fontSize = sp(14f),
+                                    fontFamily = RobotoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    verticalOffsetDp = 2f
                                 )
                             }
                         }

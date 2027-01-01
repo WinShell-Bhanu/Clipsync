@@ -18,7 +18,19 @@ class HistoryRepository private constructor(context: Context) {
         val json = prefs.getString(historyKey, null) ?: return emptyList()
         return try {
             val type = object : TypeToken<List<HistoryEntity>>() {}.type
-            gson.fromJson(json, type) ?: emptyList()
+            val parsed: List<HistoryEntity> = gson.fromJson(json, type) ?: emptyList()
+            @Suppress("SENSELESS_COMPARISON")
+            val valid = parsed.filter { entry ->
+                entry != null &&
+                    entry.id != null &&
+                    entry.content != null &&
+                    entry.direction != null &&
+                    entry.type != null
+            }
+            if (valid.size != parsed.size) {
+                prefs.edit().putString(historyKey, gson.toJson(valid)).apply()
+            }
+            valid
         } catch (e: Exception) {
             emptyList()
         }
@@ -30,19 +42,25 @@ class HistoryRepository private constructor(context: Context) {
         _allHistory.value = list
     }
 
+    private val historyLock = Any()
+
     fun insert(entity: HistoryEntity) {
-        val currentList = _allHistory.value.toMutableList()
-        // Add to the top
-        currentList.add(0, entity)
-        // Keep max 100 items
-        if (currentList.size > 100) {
-            currentList.removeLast()
+        synchronized(historyLock) {
+            val currentList = _allHistory.value.toMutableList()
+            // Add to the top
+            currentList.add(0, entity)
+            // Keep max 100 items
+            while (currentList.size > 100) {
+                currentList.removeAt(currentList.lastIndex)
+            }
+            saveHistory(currentList)
         }
-        saveHistory(currentList)
     }
 
     fun clearAll() {
-        saveHistory(emptyList())
+        synchronized(historyLock) {
+            saveHistory(emptyList())
+        }
     }
 
     fun addSent(content: String, type: String = "Text", isSuccess: Boolean = true) {

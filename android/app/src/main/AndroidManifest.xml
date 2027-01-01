@@ -10,14 +10,13 @@
     <!-- Android 13+: required for NSD discovery and LocalOnlyHotspot -->
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
-    <uses-permission android:name="android.permission.CAMERA"/>
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     
     <!-- Required to prompt user to install downloaded APK updates -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -50,7 +49,7 @@
 
     <application
         android:name=".ClipSyncApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -60,10 +59,6 @@
         android:theme="@style/Theme.ClipSync"
         tools:targetApi="31">
 
-        <!-- Disable Automatic Firebase Init so we can choose Region Manually -->
-
-
-        <!-- MAIN ACTIVITY -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -114,7 +109,6 @@
             android:windowSoftInputMode="stateUnchanged"
             android:exported="false" />
 
-        <!-- Accessibility Service -->
         <service
             android:name=".ClipboardAccessibilityService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
@@ -132,8 +126,12 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
-        <!-- Firebase Messaging Service -->
+
         <service
             android:name=".MyFirebaseMessagingService"
             android:exported="false">
@@ -164,7 +162,6 @@
             </intent-filter>
         </service>
 
-        <!-- Cancel Transfer Receiver -->
         <receiver
             android:name=".CancelTransferReceiver"
             android:exported="false">
@@ -174,7 +171,6 @@
             </intent-filter>
         </receiver>
 
-        <!-- FileProvider for APK Installation -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

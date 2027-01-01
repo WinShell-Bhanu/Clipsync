@@ -1,12 +1,5 @@
-
-
-
 import SwiftUI
 
-
-// Purpose: Struct that models mesh background behavior in this module.
-// Responsibilities: Encapsulates mesh background behavior for this feature area.
-// Usage: Start here to understand how this file contributes to app-level flow.
 struct MeshBackground: View {
 
     let lightBlue = Color(red: 0.855, green: 1.0, blue: 0.992)
@@ -62,14 +55,13 @@ struct MeshBackground: View {
         }
         .drawingGroup()
         .onAppear {
-            if shouldAnimate {
-                animate = true
-            }
+            animate = shouldAnimate
         }
         .onChange(of: shouldAnimate) { _, newValue in
-            if newValue && !animate {
-                animate = true
-            }
+            animate = newValue
+        }
+        .onDisappear {
+            animate = false
         }
         .onTapGesture {
             isTouched = true
@@ -80,10 +72,6 @@ struct MeshBackground: View {
     }
 
 
-    // Purpose: Implements the blob operation for this feature.
-    // Parameters: See signature for parameters.
-    // Returns: Void unless returned explicitly.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
     private func blob(
         color: Color,
         baseSize: CGFloat,
@@ -119,19 +107,11 @@ struct MeshBackground: View {
     }
 
 
-    // Purpose: Implements the lerp operation for this feature.
-    // Parameters: a, b, t.
-    // Returns: CGFloat.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
     private func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
         a + (b - a) * t
     }
 
 
-    // Purpose: Implements the clamp01 operation for this feature.
-    // Parameters: x.
-    // Returns: CGFloat.
-    // Notes: Keep logic cohesive and avoid hidden side effects outside this scope.
     private func clamp01(_ x: CGFloat) -> CGFloat {
         min(max(x, 0), 1)
     }

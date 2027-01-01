@@ -350,7 +350,11 @@ private fun LandingGetStartedButton(
                 color = Color.White.copy(alpha = 0.8f),
                 shape = shape
             )
-            .clickable(onClick = onClick),
+            .tactileClickable(
+                pressedScale = 0.95f,
+                haptic = HapticKind.VIRTUAL_KEY,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(

@@ -2,7 +2,7 @@
 // Onboarding permissions screen shown after the connected animation.
 // Requests Accessibility and Notification permissions; Network Access is always enabled.
 // Polls permission state every 1 second so toggles update live without a relaunch.
-// "Finish Setup" calls PairingManager.shared.completeSetup() to transition to HomeScreen.
+// "Finish Setup" calls PairingManager.shared.completeSetup() to transition to NewHomeScreen.
 
 import SwiftUI
 import AppKit
@@ -13,10 +13,11 @@ import UserNotifications
 
 struct FinalScreen: View {
     
-    @State private var showAccessibilityIcon = false
+    @ObservedObject private var settingsStore = MacSettingsStore.shared
+
     @State private var showNetworkIcon = false
     @State private var showNotificationIcon = false
-    @State private var showExtensionIcon = false
+    @State private var showShelfIcon = false
     
     
     @State private var titleOpacity: Double = 0
@@ -31,17 +32,13 @@ struct FinalScreen: View {
     
     
     @State private var isNotificationsGranted = false
-    @State private var isExtensionGranted = false
     @AppStorage("PreferredFileStorageLocation") private var storageLocation: String = ""
     
-    @State private var accessibilityIntent = false
     @State private var notificationIntent = false
-    @State private var extensionIntent = false
     
     
     @State private var permissionTimer: Timer?
     @State private var navigateToDashboard = false
-    @State private var showExtensionAlert = false
     
 #if DEBUG
 #endif
@@ -124,6 +121,7 @@ struct FinalScreen: View {
                     panel.title = "Select Download Folder"
                     
                     if panel.runModal() == .OK, let url = panel.url {
+                        MacSettingsStore.shared.saveCustomDownloadFolder(url)
                         storageLocation = url.path
                     }
                 }
@@ -199,16 +197,16 @@ struct FinalScreen: View {
             
             
             HStack(spacing: 10) {
-                if showExtensionIcon {
+                if showShelfIcon {
                     if #available(macOS 15.0, *) {
-                        Image(systemName: "square.and.arrow.up")
+                        Image(systemName: "tray.and.arrow.down.fill")
                             .font(.system(size: 26, weight: .medium))
                             .foregroundStyle(Color(red: 0.345, green: 0.337, blue: 0.839))
                             .symbolEffect(.bounce.up.byLayer, options: .repeat(.periodic(delay: 2.0)))
                             .frame(width: 30)
                             .transition(.scale.combined(with: .opacity))
                     } else {
-                        Image(systemName: "square.and.arrow.up")
+                        Image(systemName: "tray.and.arrow.down.fill")
                             .font(.system(size: 26, weight: .medium))
                             .foregroundStyle(Color(red: 0.345, green: 0.337, blue: 0.839))
                             .symbolEffect(.variableColor.iterative, options: .repeating)
@@ -218,12 +216,12 @@ struct FinalScreen: View {
                 }
                 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Share Extension")
+                    Text("Sharing Shelf")
                         .font(.custom("SF Pro", size: 15))
                         .fontWeight(.medium)
                         .foregroundColor(.black)
                     
-                    Text("Required so you can easily send files to your phone directly from Finder.")
+                    Text("Drag and wiggle files anywhere to drop them on the floating shelf and send to your phone.")
                         .font(.custom("SF Pro Display", size: 12))
                         .foregroundColor(Color(red: 0.314, green: 0.286, blue: 0.286))
                         .lineLimit(2)
@@ -231,19 +229,12 @@ struct FinalScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 
                 Toggle("", isOn: Binding(
-                    get: { isExtensionGranted || extensionIntent },
-                    set: { newValue in
-                        if newValue && !isExtensionGranted {
-                            extensionIntent = true
-                            showExtensionAlert = true
-                            checkSystemPermissions()
-                        } else if !newValue && isExtensionGranted {
-                            openExtensionsSettings()
-                        }
-                    }
+                    get: { settingsStore.sharingShelfEnabled },
+                    set: { settingsStore.setSharingShelfEnabled($0) }
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
+                .environment(\.colorScheme, .light)
                 .fixedSize()
             }
             .padding(.horizontal, 16)
@@ -255,16 +246,6 @@ struct FinalScreen: View {
             )
             .offset(x: 105, y: 505 + cardsOffset)
             .opacity(cardsOpacity)
-            .alert("Enable ClipSync Share Extension", isPresented: $showExtensionAlert) {
-                Button("Open Settings") {
-                    openExtensionsSettings()
-                }
-                Button("Cancel", role: .cancel) {
-                    extensionIntent = false
-                }
-            } message: {
-                Text("In the settings window that opens, click the ⓘ next to 'Sharing' (or 'Added Extensions') and enable ClipSync.")
-            }
             
             
             Button(action: {
@@ -276,10 +257,10 @@ struct FinalScreen: View {
                     .font(.custom("SF Pro", size: 17))
                     .fontWeight(.semibold)
                     .foregroundColor(.black)
+                    .frame(width: 132, height: 42)
+                    .background(RoundedRectangle(cornerRadius: 21).fill(Color.white.opacity(0.8)))
             }
-            .frame(width: 132, height: 42)
-            .background(RoundedRectangle(cornerRadius: 21).fill(Color.white.opacity(0.8)))
-            .buttonStyle(.plain)
+            .buttonStyle(TactileButtonStyle(pressedScale: 0.96, hoverScale: 1.02))
             .offset(x: 270, y: 605)
             .scaleEffect(buttonScale)
             .opacity(buttonOpacity)
@@ -331,52 +312,20 @@ struct FinalScreen: View {
         }
 
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { withAnimation { showAccessibilityIcon = true } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { withAnimation { showNetworkIcon = true } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { withAnimation { showNotificationIcon = true } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { withAnimation { showExtensionIcon = true } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { withAnimation { showNetworkIcon = true } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { withAnimation { showNotificationIcon = true } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { withAnimation { showShelfIcon = true } }
     }
 
 
-    /// Reads AXIsProcessTrusted and UNNotificationSettings to refresh toggle states.
+    /// Reads UNNotificationSettings to refresh notification toggle state.
     private func checkSystemPermissions() {
-
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             DispatchQueue.main.async {
                 let noteGranted = (settings.authorizationStatus == .authorized)
                 if self.isNotificationsGranted != noteGranted {
                     self.notificationIntent = false
                     withAnimation { self.isNotificationsGranted = noteGranted }
-                }
-            }
-        }
-
-        // Check Share Extension status using pluginkit (bypasses App Data TCC prompt)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let task = Process()
-            let pipe = Pipe()
-            
-            task.standardOutput = pipe
-            task.standardError = pipe
-            task.arguments = ["-c", "/usr/bin/pluginkit -m -i com.OP.ClipSync.ClipSyncShare"]
-            task.executableURL = URL(fileURLWithPath: "/bin/sh")
-            
-            var isEnabled = false
-            do {
-                try task.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                if let output = String(data: data, encoding: .utf8) {
-                    // Check if the output starts with a '+' indicating it's enabled
-                    isEnabled = output.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("+")
-                }
-            } catch {
-                print("Failed to run pluginkit: \(error)")
-            }
-            
-            DispatchQueue.main.async {
-                if self.isExtensionGranted != isEnabled {
-                    self.extensionIntent = false
-                    withAnimation { self.isExtensionGranted = isEnabled }
                 }
             }
         }
@@ -390,9 +339,6 @@ struct FinalScreen: View {
             checkSystemPermissions()
         }
     }
-
-
-    /// Triggers the AX permission dialog then deep-links into System Settings > Privacy > Accessibility.
 
 
     /// Shows the system notification permission dialog on first request; opens Settings if already denied.
@@ -417,41 +363,9 @@ struct FinalScreen: View {
     }
 
 
-    /// Deep-links into System Settings > Privacy > Accessibility.
-    private func openSystemSettings() {
-        let urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        if let url = URL(string: urlString) {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-
     /// Deep-links into System Settings > Notifications.
     private func openNotificationSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.notifications") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    /// Deep-links into System Settings > Login Items & Extensions (macOS 13+)
-    private func openExtensionsSettings() {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension?ExtensionItems") else {
-            openPlainSystemSettings()
-            return
-        }
-        
-        let config = NSWorkspace.OpenConfiguration()
-        NSWorkspace.shared.open(url, configuration: config) { app, error in
-            if error != nil {
-                DispatchQueue.main.async {
-                    self.openPlainSystemSettings()
-                }
-            }
-        }
-    }
-
-    private func openPlainSystemSettings() {
-        if let url = URL(string: "x-apple.systempreferences:") {
             NSWorkspace.shared.open(url)
         }
     }

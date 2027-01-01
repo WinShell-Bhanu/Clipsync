@@ -1,22 +1,24 @@
 [versions]
 agp = "9.2.0"
-kotlin = "2.2.10"
-coreKtx = "1.10.1"
+kotlin = "2.4.0"
+coreKtx = "1.19.1"
 junit = "4.13.2"
-junitVersion = "1.1.5"
-espressoCore = "3.5.1"
+junitVersion = "1.3.0"
+espressoCore = "3.7.0"
 appcompat = "1.6.1"
-material = "1.10.0"
-ui = "1.7.5"
+material = "1.14.0"
+ui = "1.13.1"
+leakcanary = "1.1.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
-androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
+androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version = "1.8.0" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 androidx-ui = { group = "androidx.compose.ui", name = "ui", version.ref = "ui" }
+leakcanary = { group = "com.android.tools.studio.leakcanary", name = "leakcanary", version.ref = "leakcanary" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

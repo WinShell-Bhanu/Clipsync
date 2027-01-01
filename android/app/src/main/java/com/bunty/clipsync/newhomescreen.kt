@@ -1,9 +1,12 @@
 package com.bunty.clipsync
 
+import androidx.lifecycle.repeatOnLifecycle
 import android.widget.Toast
 import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -42,6 +45,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -53,10 +57,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shadow
@@ -103,7 +110,8 @@ data class RecentSyncItem(
     val timeAgo: String,
     val iconResId: Int,
     val isSuccess: Boolean = true,
-    val type: String = "All" // For filtering (e.g. "Text", "OTP", "Links", "Screenshots")
+    val type: String = "All", // For filtering (e.g. "Text", "OTP", "Links", "Screenshots")
+    val id: String = ""
 )
 
 // ============================================================================
@@ -114,7 +122,9 @@ data class RecentSyncItem(
 @Composable
 fun NewHomeScreen(
     modifier: Modifier = Modifier,
-    onRepairClick: () -> Unit = {}
+    onRepairClick: () -> Unit = {},
+    onPairingReset: () -> Unit = {},
+    onTabChanged: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -138,7 +148,9 @@ fun NewHomeScreen(
         val pending = UpdateNotificationManager.getPendingUpdate(context)
         if (pending != null) {
             val currentVersion = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.0" } catch (e: Exception) { "0.0.0" }
-            if (GithubUpdateChecker.isVersionNewer(currentVersion, pending.version)) {
+            if (GithubUpdateChecker.isVersionNewer(currentVersion, pending.version) &&
+                UrlAllowlistManager.isUrlTrusted(context, pending.downloadUrl)
+            ) {
                 updateInfo = pending
                 showUpdateDialog = true
             } else {
@@ -152,6 +164,10 @@ fun NewHomeScreen(
     var currentPage by rememberSaveable { mutableIntStateOf(0) }
     var previousPage by rememberSaveable { mutableIntStateOf(0) }
     val view = LocalView.current
+
+    LaunchedEffect(currentPage) {
+        onTabChanged(tabs[currentPage].name.lowercase())
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Scaffold(
@@ -168,6 +184,7 @@ fun NewHomeScreen(
                     items = tabs.mapIndexed { index, tab ->
                         ToolbarItem(
                             lottieResId = tab.lottieResId,
+                            iconVector = tab.iconVector, // [SETTINGS INTEGRATION] Renders Settings icon vector
                             label = tab.title,
                             onClick = {
                                 HapticUtil.performUIHaptic(view)
@@ -236,66 +253,91 @@ fun NewHomeScreen(
                         NavigationTab.HISTORY -> {
                             HistoryScreen(contentPadding = contentPadding)
                         }
+                        // [SETTINGS INTEGRATION] Mounts SettingsScreen transparently on root MeshBackground.
+                        NavigationTab.SETTINGS -> {
+                            SettingsScreen(
+                                contentPadding = contentPadding,
+                                onPairingReset = onPairingReset,
+                                onShowUpdateDialog = { info ->
+                                    updateInfo = info
+                                    showUpdateDialog = true
+                                }
+                            )
+                        }
                     }
                 }
 
-                // Top Action Buttons (Figma design) - Drawn on top of the AnimatedContent
-                Row(
+                // Top Action Buttons (Figma design) - Only visible on the Home screen
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = tabs[currentPage] == NavigationTab.HOME,
+                    enter = fadeIn(tween(200)),
+                    exit = fadeOut(tween(150)),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 64.dp, end = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        .padding(top = 64.dp, end = 16.dp)
                 ) {
-                    // Check for Updates Button
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.6f))
-                            .clickable {
-                                scope.launch {
-                                    val release = GithubUpdateChecker.checkForUpdate(context)
-                                    if (release != null) {
-                                        UpdateNotificationManager.savePendingUpdate(context, release.version, release.downloadUrl, release.releaseNotes)
-                                        val pending = UpdateNotificationManager.getPendingUpdate(context)
-                                        if (pending != null) {
-                                            updateInfo = pending
-                                            showUpdateDialog = true
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // Check for Updates Button
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .tactileClickable(
+                                    pressedScale = 0.93f,
+                                    haptic = HapticKind.VIRTUAL_KEY,
+                                    onClick = {
+                                        scope.launch {
+                                            val release = GithubUpdateChecker.checkForUpdate(context)
+                                            if (release != null) {
+                                                UpdateNotificationManager.savePendingUpdate(context, release.version, release.downloadUrl, release.releaseNotes)
+                                                val pending = UpdateNotificationManager.getPendingUpdate(context)
+                                                if (pending != null) {
+                                                    updateInfo = pending
+                                                    showUpdateDialog = true
+                                                }
+                                            } else {
+                                                Toast.makeText(context, "App is up to date!", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
-                                    } else {
-                                        Toast.makeText(context, "App is up to date!", Toast.LENGTH_SHORT).show()
                                     }
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                        painter = painterResource(id = R.drawable.ic_update),
-                        contentDescription = "Check for Updates",
-                        tint = Color(0xFF1A1A2E),
-                        modifier = Modifier.size(24.dp)
-                    )
-                    }
+                                )
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.6f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_update),
+                                contentDescription = "Check for Updates",
+                                tint = Color(0xFF1A1A2E),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
 
-                    // Buy me a coffee Button
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.6f))
-                            .clickable {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://buymeacoffee.com/clipsync")).apply {
-                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                }
-                                context.startActivity(intent)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.bmc_logo),
-                            contentDescription = "Buy me a coffee",
-                            modifier = Modifier.size(27.dp, 39.dp)
-                        )
+                        // Buy me a coffee Button
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .tactileClickable(
+                                    pressedScale = 0.93f,
+                                    haptic = HapticKind.VIRTUAL_KEY,
+                                    onClick = {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://buymeacoffee.com/clipsync")).apply {
+                                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                )
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.6f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.bmc_logo),
+                                contentDescription = "Buy me a coffee",
+                                modifier = Modifier.size(27.dp, 39.dp)
+                            )
+                        }
                     }
                 }
             } // End of inner Box
@@ -305,85 +347,91 @@ fun NewHomeScreen(
     // ─────────────────────────────────────────────────────────────────────────
     // Floating "Install ready" banner — appears when an APK is already downloaded
     // ─────────────────────────────────────────────────────────────────────────
-    if (showInstallBanner) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.BottomCenter
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showInstallBanner,
+            enter = fadeIn(tween(220)) + androidx.compose.animation.slideInVertically(ClipSyncMotion.smoothSpring()) { it / 2 },
+            exit  = fadeOut(tween(160)) + androidx.compose.animation.slideOutVertically(tween(160)) { it / 2 }
         ) {
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showInstallBanner,
-                enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it },
-                exit  = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it }
+            androidx.compose.material3.Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 110.dp),
+                shape = RoundedCornerShape(20.dp),
+                colors = androidx.compose.material3.CardDefaults.cardColors(
+                    containerColor = Color(0xFF1A1A2E)
+                ),
+                elevation = androidx.compose.material3.CardDefaults.cardElevation(defaultElevation = 8.dp)
             ) {
-                androidx.compose.material3.Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 110.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = androidx.compose.material3.CardDefaults.cardColors(
-                        containerColor = Color(0xFF1A1A2E)
-                    ),
-                    elevation = androidx.compose.material3.CardDefaults.cardElevation(defaultElevation = 8.dp)
+                Row(
+                    modifier = Modifier.padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF4ADE80).copy(alpha = 0.15f)),
+                        contentAlignment = Alignment.Center
                     ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_update),
+                            contentDescription = null,
+                            tint = Color(0xFF4ADE80),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Update ready to install",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        if (installBannerVersion.isNotBlank()) {
+                            Text(
+                                text = "ClipSync $installBannerVersion downloaded",
+                                color = Color.White.copy(alpha = 0.6f),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Dismiss
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF4ADE80).copy(alpha = 0.15f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                painter = painterResource(id = R.drawable.ic_update),
-                                contentDescription = null,
-                                tint = Color(0xFF4ADE80),
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Update ready to install",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
-                            )
-                            if (installBannerVersion.isNotBlank()) {
-                                Text(
-                                    text = "ClipSync $installBannerVersion downloaded",
-                                    color = Color.White.copy(alpha = 0.6f),
-                                    fontSize = 12.sp
+                                .tactileClickable(
+                                    pressedScale = 0.94f,
+                                    haptic = HapticKind.UI,
+                                    onClick = { showInstallBanner = false }
                                 )
-                            }
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.1f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text("Later", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            // Dismiss
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.White.copy(alpha = 0.1f))
-                                    .clickable { showInstallBanner = false }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Text("Later", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
-                            }
-                            // Install
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF4ADE80))
-                                    .clickable {
+                        // Install
+                        Box(
+                            modifier = Modifier
+                                .tactileClickable(
+                                    pressedScale = 0.94f,
+                                    haptic = HapticKind.CONFIRM,
+                                    onClick = {
                                         AppUpdateInstaller.installReadyApk(context)
                                         AppUpdateInstaller.clearReadyApk(context)
                                         showInstallBanner = false
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Text("Install", color = Color(0xFF0A0A1A), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            }
+                                )
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF4ADE80))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text("Install", color = Color(0xFF0A0A1A), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                 }
@@ -404,7 +452,16 @@ fun NewHomeScreen(
                 showUpdateDialog = false
                 UpdateNotificationManager.clearPendingUpdate(context)
             },
-            onInstall = { AppUpdateInstaller.downloadAndInstall(context, updateInfo!!.downloadUrl, updateInfo!!.version, scope) },
+            onInstall = {
+                val url = updateInfo!!.downloadUrl
+                if (UrlAllowlistManager.isUrlTrusted(context, url)) {
+                    AppUpdateInstaller.downloadAndInstall(context, url, updateInfo!!.version, scope)
+                } else {
+                    Toast.makeText(context, "Blocked untrusted update URL", Toast.LENGTH_SHORT).show()
+                    UpdateNotificationManager.clearPendingUpdate(context)
+                    showUpdateDialog = false
+                }
+            },
             onCancelDownload = { AppUpdateInstaller.cancelDownload() }
         )
     }
@@ -446,12 +503,23 @@ fun UpdateAvailableDialog(
         }
     }
 
+    val reduceMotion = rememberReducedMotion()
     var animate by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { animate = true }
     val scale by animateFloatAsState(
-        targetValue = if (animate) 1f else 0.85f,
-        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow),
+        targetValue = if (animate || reduceMotion) 1f else 0.94f,
+        animationSpec = ClipSyncMotion.smoothSpring(),
         label = "scale"
+    )
+    val dialogAlpha by animateFloatAsState(
+        targetValue = if (animate) 1f else 0f,
+        animationSpec = tween(180),
+        label = "dialog_alpha"
+    )
+    val animatedDownloadProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(220),
+        label = "update_download_progress"
     )
 
     Dialog(onDismissRequest = { if (!isDownloading) onDismiss() }) {
@@ -459,15 +527,23 @@ fun UpdateAvailableDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .wrapContentHeight()
-                .graphicsLayer { scaleX = scale; scaleY = scale },
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = dialogAlpha
+                },
             shape = RoundedCornerShape(32.dp),
             color = ClipSyncSurface,
             tonalElevation = 4.dp,
             shadowElevation = 8.dp
         ) {
-            Column(modifier = Modifier.padding(24.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(24.dp)
+                    .animateContentSize(ClipSyncMotion.smoothSpring())
+            ) {
 
-                Text(
+                ClipSyncCrossfadeText(
                     text = if (isDownloading) "DOWNLOADING" else "UPDATE",
                     fontFamily = RobotoFontFamily,
                     fontWeight = FontWeight.Bold,
@@ -514,75 +590,92 @@ fun UpdateAvailableDialog(
 
                 Spacer(Modifier.height(20.dp))
 
-                if (isDownloading) {
-                    Surface(shape = RoundedCornerShape(20.dp), color = ClipSyncSurfaceElevated) {
-                        Column(modifier = Modifier.padding(18.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(22.dp),
-                                    color = ClipSyncAccent,
-                                    strokeWidth = 2.5.dp
-                                )
-                                Text("Downloading...", fontFamily = RobotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ClipSyncOnSurface)
-                            }
-                            Spacer(Modifier.height(14.dp))
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                                color = ClipSyncAccent,
-                                trackColor = Color.White.copy(alpha = 0.1f)
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${downloadedMb.format(1)} / ${totalMb.format(1)} MB", fontFamily = RobotoFontFamily, fontSize = 13.sp, color = ClipSyncOnSurfaceMuted)
-                                Text("${(progress * 100).toInt()}%", fontFamily = RobotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = ClipSyncAccent)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(20.dp))
-                    OutlinedButton(
-                        onClick = onCancelDownload,
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ClipSyncOnSurface)
-                    ) { Text("Cancel", fontWeight = FontWeight.Bold) }
-                } else {
-                    Text("What's New", fontFamily = RobotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = ClipSyncOnSurface, modifier = Modifier.padding(bottom = 10.dp))
-                    Surface(shape = RoundedCornerShape(20.dp), color = ClipSyncSurfaceElevated) {
-                        Column(modifier = Modifier.padding(18.dp).heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
-                            Text("Highlights", fontFamily = RobotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = ClipSyncOnSurface)
-                            Spacer(Modifier.height(8.dp))
-                            updateInfo.releaseNotes.lines().filter { it.isNotBlank() }.forEach { line ->
-                                Row(modifier = Modifier.padding(vertical = 3.dp)) {
-                                    Text("•  ", color = ClipSyncOnSurfaceMuted, fontSize = 14.sp)
-                                    Text(line.trim().removePrefix("-").removePrefix("*").trim(), fontFamily = RobotoFontFamily, fontSize = 14.sp, color = ClipSyncOnSurfaceMuted, lineHeight = 20.sp)
+                AnimatedContent(
+                    targetState = isDownloading,
+                    transitionSpec = {
+                        fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
+                    },
+                    label = "update_dialog_body"
+                ) { downloading ->
+                    Column {
+                        if (downloading) {
+                            Surface(shape = RoundedCornerShape(20.dp), color = ClipSyncSurfaceElevated) {
+                                Column(modifier = Modifier.padding(18.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            color = ClipSyncAccent,
+                                            strokeWidth = 2.5.dp
+                                        )
+                                        Text("Downloading...", fontFamily = RobotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ClipSyncOnSurface)
+                                    }
+                                    Spacer(Modifier.height(14.dp))
+                                    LinearProgressIndicator(
+                                        progress = { animatedDownloadProgress },
+                                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                                        color = ClipSyncAccent,
+                                        trackColor = Color.White.copy(alpha = 0.1f)
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("${downloadedMb.format(1)} / ${totalMb.format(1)} MB", fontFamily = RobotoFontFamily, fontSize = 13.sp, color = ClipSyncOnSurfaceMuted)
+                                        ClipSyncCrossfadeText(
+                                            text = "${(progress * 100).toInt()}%",
+                                            fontFamily = RobotoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            color = ClipSyncAccent,
+                                            verticalOffsetDp = 2f
+                                        )
+                                    }
                                 }
                             }
+                            Spacer(Modifier.height(20.dp))
+                            OutlinedButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier.fillMaxWidth().height(52.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = ClipSyncOnSurface)
+                            ) { Text("Cancel", fontWeight = FontWeight.Bold) }
+                        } else {
+                            Text("What's New", fontFamily = RobotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = ClipSyncOnSurface, modifier = Modifier.padding(bottom = 10.dp))
+                            Surface(shape = RoundedCornerShape(20.dp), color = ClipSyncSurfaceElevated) {
+                                Column(modifier = Modifier.padding(18.dp).heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
+                                    Text("Highlights", fontFamily = RobotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = ClipSyncOnSurface)
+                                    Spacer(Modifier.height(8.dp))
+                                    updateInfo.releaseNotes.lines().filter { it.isNotBlank() }.forEach { line ->
+                                        Row(modifier = Modifier.padding(vertical = 3.dp)) {
+                                            Text("•  ", color = ClipSyncOnSurfaceMuted, fontSize = 14.sp)
+                                            Text(line.trim().removePrefix("-").removePrefix("*").trim(), fontFamily = RobotoFontFamily, fontSize = 14.sp, color = ClipSyncOnSurfaceMuted, lineHeight = 20.sp)
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(20.dp))
+                            Button(
+                                onClick = onInstall,
+                                modifier = Modifier.fillMaxWidth().height(54.dp),
+                                shape = RoundedCornerShape(18.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = ClipSyncAccent, contentColor = Color.White)
+                            ) {
+                                Icon(painterResource(R.drawable.ic_update), contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Download & Install", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = onDontRemind) {
+                                    Text("Don't remind me", color = ClipSyncOnSurfaceMuted, fontSize = 14.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ClipSyncOnSurface)
+                                ) { Text("Later", fontWeight = FontWeight.Bold) }
+                            }
                         }
-                    }
-                    Spacer(Modifier.height(20.dp))
-                    Button(
-                        onClick = onInstall,
-                        modifier = Modifier.fillMaxWidth().height(54.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ClipSyncAccent, contentColor = Color.White)
-                    ) {
-                        Icon(painterResource(R.drawable.ic_update), contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Download & Install", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = onDontRemind) {
-                            Text("Don't remind me", color = ClipSyncOnSurfaceMuted, fontSize = 14.sp)
-                        }
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ClipSyncOnSurface)
-                        ) { Text("Later", fontWeight = FontWeight.Bold) }
                     }
                 }
             }
@@ -622,45 +715,23 @@ private fun HomeContent(
     val macDeviceName = remember { DeviceManager.getPairedMacDeviceName(context) }
     
     val localSyncState by LocalSyncManager.state.collectAsStateWithLifecycle()
+    val pendingTransferTray by LocalSyncManager.pendingTransferTray.collectAsStateWithLifecycle()
+    val isCloudTransferActive by LocalSyncManager.isCloudTransferActive.collectAsStateWithLifecycle()
+    val cloudStatusNotice by LocalSyncManager.cloudStatusNotice.collectAsStateWithLifecycle()
+    val lowSpeedAlert by LocalSyncManager.lowSpeedAlert.collectAsStateWithLifecycle()
+    val internalStallAlert by LocalSyncManager.internalStallAlert.collectAsStateWithLifecycle()
+    val isRecoveringSession by LocalSyncManager.isRecoveringSession.collectAsStateWithLifecycle()
     val isReceiving by AndroidTcpReceiver.isReceiving.collectAsStateWithLifecycle()
     val receiveProgress by AndroidTcpReceiver.receiveProgress.collectAsStateWithLifecycle()
     val receiveSpeedString by AndroidTcpReceiver.receiveSpeedString.collectAsStateWithLifecycle()
-    
-    val wifiManager = remember { context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager }
-    val connectivityManager = remember { context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager }
-    
-    var activeNetworkName by rememberSaveable { mutableStateOf("Checking...") }
-    LaunchedEffect(Unit) {
-        while(true) {
-            val isWifiConnected = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                val network = connectivityManager?.activeNetwork
-                val caps = connectivityManager?.getNetworkCapabilities(network)
-                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
-            } else {
-                @Suppress("DEPRECATION")
-                connectivityManager?.activeNetworkInfo?.let { it.type == android.net.ConnectivityManager.TYPE_WIFI && it.isConnected } == true
-            }
+    val networkSnapshot by NetworkStatusMonitor.snapshot.collectAsStateWithLifecycle()
 
-            if (!isWifiConnected) {
-                activeNetworkName = "Disconnected"
-            } else {
-                val localIp = try {
-                    java.net.NetworkInterface.getNetworkInterfaces().toList()
-                        .flatMap { it.inetAddresses.toList() }
-                        .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
-                        ?.hostAddress
-                } catch (e: Exception) { null }
-                val macIp = DeviceManager.getMacLocalIp(context)
-                
-                activeNetworkName = when {
-                    macIp == null -> "Wi-Fi connected"
-                    localIp?.substringBeforeLast(".") == macIp.substringBeforeLast(".") -> "Same network as Mac"
-                    else -> "Different network than Mac"
-                }
-            }
-            kotlinx.coroutines.delay(2000)
-        }
+    LaunchedEffect(Unit) {
+        NetworkStatusMonitor.ensureStarted(context)
+        TransferStallDetector.ensureStarted(context)
+        NetworkStatusMonitor.requestRefresh()
     }
+    val activeNetworkName = networkSnapshot.displayNetworkLabel
 
     val filePickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.GetContent()
@@ -671,17 +742,15 @@ private fun HomeContent(
         }
     }
 
-    // FIX 5: Remove the 100ms delay + showContent state that was causing a second
-    //        layout pass mid-transition (a key source of jitter). Instead use
-    //        animateFloatAsState with a direct true target — the fade-in from the
-    //        AnimatedContent transition already handles the entry feel. The staggered
-    //        AnimatedVisibility blocks below now also start at 'true' so they don't
-    //        re-trigger during the tab animation.
     var showContent by rememberSaveable { mutableStateOf(true) }
 
-    var syncToMac by rememberSaveable { mutableStateOf(DeviceManager.isSyncToMacEnabled(context)) }
-    var syncFromMac by rememberSaveable { mutableStateOf(DeviceManager.isSyncFromMacEnabled(context)) }
-    var otpSync by rememberSaveable { mutableStateOf(DeviceManager.isAutoSyncOTPsEnabled(context)) }
+    LaunchedEffect(Unit) {
+        AndroidSharedSettingsCoordinator.ensureInitialized(context)
+    }
+    val sharedSettings by AndroidSharedSettingsCoordinator.sharedSnapshot.collectAsStateWithLifecycle()
+    val syncToMac = sharedSettings.a2m
+    val syncFromMac = sharedSettings.m2a
+    val otpSync = sharedSettings.otp
     var screenshotSync by rememberSaveable { mutableStateOf(DeviceManager.isAutoSyncScreenshotsEnabled(context)) }
 
     // Map history to UI items
@@ -793,12 +862,13 @@ private fun HomeContent(
                                 }
                                 Box(
                                     modifier = Modifier
+                                        .tactileClickable(
+                                            pressedScale = 0.94f,
+                                            haptic = HapticKind.VIRTUAL_KEY,
+                                            onClick = onRepairClick
+                                        )
                                         .clip(RoundedCornerShape(20.dp))
                                         .background(Color(0xFF007AFF))
-                                        .clickable(
-                                            interactionSource = null,
-                                            indication = null
-                                        ) { onRepairClick() }
                                         .padding(horizontal = 18.dp, vertical = 10.dp)
                                 ) {
                                     Text(
@@ -826,13 +896,120 @@ private fun HomeContent(
                 ) {
                     Column(modifier = Modifier.padding(top = 24.dp)) {
                         HomeSectionHeader(text = "Status")
-                        ConnectionRouteCard(
-                            syncState = localSyncState,
-                            activeNetworkName = activeNetworkName,
-                            isReceiving = isReceiving,
-                            receiveProgress = receiveProgress,
-                            receiveSpeedString = receiveSpeedString
+                        val pausedTransferState =
+                            localSyncState as? LocalSyncManager.SyncState.PausedAwaitingChoice
+                        val statusCardShape = RoundedCornerShape(24.dp)
+                        val blurRadius by animateDpAsState(
+                            targetValue = if (pausedTransferState != null) 16.dp else 0.dp,
+                            animationSpec = tween(220),
+                            label = "status_card_blur"
                         )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(statusCardShape)
+                        ) {
+                            ConnectionRouteCard(
+                                syncState = localSyncState,
+                                activeNetworkName = activeNetworkName,
+                                transportBadge = networkSnapshot.transportBadge,
+                                healthPercent = networkSnapshot.healthPercent,
+                                isReceiving = isReceiving,
+                                receiveProgress = receiveProgress,
+                                receiveSpeedString = receiveSpeedString,
+                                isCloudTransferActive = isCloudTransferActive,
+                                showShadow = pausedTransferState == null,
+                                modifier = if (blurRadius > 0.5.dp) {
+                                    Modifier.blur(
+                                        radius = blurRadius,
+                                        edgeTreatment = BlurredEdgeTreatment(statusCardShape)
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = pausedTransferState != null,
+                                enter = fadeIn(tween(200)) + androidx.compose.animation.scaleIn(
+                                    initialScale = 0.95f,
+                                    animationSpec = ClipSyncMotion.smoothSpring()
+                                ),
+                                exit = fadeOut(tween(150)) + androidx.compose.animation.scaleOut(
+                                    targetScale = 0.96f,
+                                    animationSpec = tween(150)
+                                ),
+                                modifier = Modifier.matchParentSize()
+                            ) {
+                                if (pausedTransferState != null) {
+                                    PausedTransferChoiceCard(
+                                        fileName = pausedTransferState.fileName,
+                                        progress = pausedTransferState.progress,
+                                        noticeText = cloudStatusNotice,
+                                        onLaterOnWifi = {
+                                            LocalSyncManager.selectPausedTransferOption(
+                                                context,
+                                                "later_on_wifi",
+                                                pausedTransferState.transferId,
+                                                pausedTransferState.direction
+                                            )
+                                        },
+                                        onContinue = {
+                                            LocalSyncManager.selectPausedTransferOption(
+                                                context,
+                                                "continue_cloud",
+                                                pausedTransferState.transferId,
+                                                pausedTransferState.direction
+                                            )
+                                        },
+                                        onCancel = {
+                                            LocalSyncManager.selectPausedTransferOption(
+                                                context,
+                                                "cancel",
+                                                pausedTransferState.transferId,
+                                                pausedTransferState.direction
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = lowSpeedAlert != null,
+                            enter = fadeIn(tween(200)) + androidx.compose.animation.expandVertically(ClipSyncMotion.smoothSpring()),
+                            exit = fadeOut(tween(150)) + androidx.compose.animation.shrinkVertically(tween(150))
+                        ) {
+                            lowSpeedAlert?.let { alert ->
+                                LowSpeedUploadCard(
+                                    alert = alert,
+                                    onContinueAnyway = {
+                                        LocalSyncManager.dismissLowSpeedAlert(alert.transferId, continueAnyway = true)
+                                    },
+                                    onLaterOnWifi = {
+                                        LocalSyncManager.dismissLowSpeedAlert(alert.transferId, continueAnyway = false, context = context)
+                                    },
+                                    modifier = Modifier.padding(top = 12.dp)
+                                )
+                            }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = pendingTransferTray.isNotEmpty(),
+                            enter = fadeIn(tween(200)) + androidx.compose.animation.expandVertically(ClipSyncMotion.smoothSpring()),
+                            exit = fadeOut(tween(150)) + androidx.compose.animation.shrinkVertically(tween(150))
+                        ) {
+                            PendingTransferTray(
+                                items = pendingTransferTray,
+                                onResume = { item ->
+                                    LocalSyncManager.resumeUserPausedTransfer(context, item.transferId)
+                                },
+                                onCancel = { item ->
+                                    LocalSyncManager.cancelTransfer(
+                                        context, item.transferId, direction = item.direction
+                                    )
+                                },
+                                modifier = Modifier.padding(top = 16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -860,13 +1037,9 @@ private fun HomeContent(
                                     iconResId = R.raw.synctomac,
                                     isChecked = syncToMac,
                                     onCheckedChange = {
-                                        syncToMac = it
-                                        DeviceManager.setSyncToMacEnabled(context, it)
-                                        // Send broadcast/intent to service to pause/resume interception
-                                        val intent = Intent(context, ClipboardAccessibilityService::class.java).apply {
-                                            action = if (it) "RESUME_SYNC" else "PAUSE_SYNC"
+                                        AndroidSharedSettingsCoordinator.updateLocalHomeToggle(context) { snap ->
+                                            snap.copy(a2m = it)
                                         }
-                                        context.startService(intent)
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -876,8 +1049,9 @@ private fun HomeContent(
                                     iconResId = R.raw.syncfrommac,
                                     isChecked = syncFromMac,
                                     onCheckedChange = {
-                                        syncFromMac = it
-                                        DeviceManager.setSyncFromMacEnabled(context, it)
+                                        AndroidSharedSettingsCoordinator.updateLocalHomeToggle(context) { snap ->
+                                            snap.copy(m2a = it)
+                                        }
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -891,9 +1065,10 @@ private fun HomeContent(
                                     subtitle = "Auto-forward codes",
                                     iconResId = R.raw.home_icon_otp,
                                     isChecked = otpSync,
-                                    onCheckedChange = { 
-                                        otpSync = it 
-                                        DeviceManager.setAutoSyncOTPsEnabled(context, it)
+                                    onCheckedChange = {
+                                        AndroidSharedSettingsCoordinator.updateLocalHomeToggle(context) { snap ->
+                                            snap.copy(otp = it)
+                                        }
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -943,6 +1118,26 @@ private fun HomeContent(
 
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
+
+        // Internal stall recovery popup (only shown when connectivity is present but transfer session is stuck).
+        internalStallAlert?.let { alert ->
+            InternalStallRecoveryDialog(
+                alert = alert,
+                isRecovering = isRecoveringSession,
+                onResetSession = {
+                    LocalSyncManager.performInternalSessionRecovery(context) { ok ->
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            val msg = if (ok) "Session reset — ready to share" else "Session recovery already running"
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onDismiss = {
+                    TransferStallDetector.snooze()
+                    LocalSyncManager.dismissInternalStallAlert()
+                }
+            )
+        }
     }
 }
 
@@ -970,10 +1165,11 @@ private fun HomeSectionHeader(text: String) {
 @Composable
 private fun GlassCard(
     modifier: Modifier = Modifier,
+    showShadow: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    Box(
-        modifier = modifier
+    val cardModifier = if (showShadow) {
+        modifier
             .fillMaxWidth()
             .shadow(
                 elevation = 8.dp,
@@ -981,6 +1177,11 @@ private fun GlassCard(
                 ambientColor = Color.Black.copy(alpha = 0.05f),
                 spotColor = Color.Black.copy(alpha = 0.03f)
             )
+    } else {
+        modifier.fillMaxWidth()
+    }
+    Box(
+        modifier = cardModifier
             .clip(RoundedCornerShape(24.dp))
             .background(Color.White.copy(alpha = 0.8f))
             .border(
@@ -993,24 +1194,608 @@ private fun GlassCard(
     }
 }
 
+@Composable
+fun PausedTransferChoiceCard(
+    fileName: String,
+    progress: Float,
+    noticeText: String? = null,
+    onLaterOnWifi: () -> Unit,
+    onContinue: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(24.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Color(0x408AACE6))
+            .border(1.dp, Color.White.copy(alpha = 0.5f), shape)
+    ) {
+        // Subtle top-right cancel control so interrupted transfers can be cancelled directly
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 10.dp, end = 10.dp)
+                .size(26.dp)
+                .tactileClickable(
+                    pressedScale = 0.88f,
+                    haptic = HapticKind.UI,
+                    onClick = onCancel
+                )
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.07f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Cancel transfer of $fileName",
+                tint = Color.Black.copy(alpha = 0.65f),
+                modifier = Modifier.size(14.dp)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 18.dp, end = 18.dp, top = 26.dp, bottom = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = "Would you like to continue the file transfer using Mobile Data?",
+                fontFamily = RobotoFontFamily,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.Black,
+                textAlign = TextAlign.Center,
+                lineHeight = 25.sp
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 148.dp, height = 43.dp)
+                        .tactileClickable(
+                            pressedScale = 0.95f,
+                            haptic = HapticKind.VIRTUAL_KEY,
+                            onClick = onLaterOnWifi
+                        )
+                        .clip(CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    HomeSvgIcon(
+                        rawResId = R.raw.paused_later_button,
+                        modifier = Modifier.size(width = 148.dp, height = 43.dp)
+                    )
+                    Text(
+                        text = "Later on WiFi",
+                        fontFamily = RobotoFontFamily,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.Black,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1
+                    )
+                }
+
+                    Box(
+                        modifier = Modifier
+                            .size(width = 132.dp, height = 43.dp)
+                            .tactileClickable(
+                                pressedScale = 0.95f,
+                                haptic = HapticKind.CONFIRM,
+                                onClick = onContinue
+                            )
+                            .clip(CircleShape)
+                            .background(Color(0xFF007AFF)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Continue",
+                            fontFamily = RobotoFontFamily,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+            if (!noticeText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = noticeText,
+                    fontFamily = RobotoFontFamily,
+                    fontSize = 11.sp,
+                    color = Color.Black.copy(alpha = 0.72f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingTransferTray(
+    items: List<LocalSyncManager.PendingTransferTrayItem>,
+    onResume: (LocalSyncManager.PendingTransferTrayItem) -> Unit,
+    onCancel: (LocalSyncManager.PendingTransferTrayItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val now = remember(items) { System.currentTimeMillis() }
+    GlassCard(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = "Queued Files",
+                fontFamily = RobotoFontFamily,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.Black,
+                lineHeight = 30.sp
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                items.forEach { item ->
+                    val directionLabel = if (item.direction == "receive") "From Mac" else "To Mac"
+                    val relativeTime = remember(item.queuedAtMs, now) {
+                        val deltaMs = (now - item.queuedAtMs).coerceAtLeast(0L)
+                        if (deltaMs < DateUtils.MINUTE_IN_MILLIS) {
+                            "Just now"
+                        } else {
+                            DateUtils.getRelativeTimeSpanString(
+                                item.queuedAtMs,
+                                now,
+                                DateUtils.MINUTE_IN_MILLIS,
+                                DateUtils.FORMAT_ABBREV_RELATIVE
+                            ).toString()
+                        }
+                    }
+                    val percent = (item.progress.coerceIn(0f, 1f) * 100).toInt()
+                    val statusText = when {
+                        item.isQueued -> "Queued"
+                        item.isRecovering -> if (item.direction == "receive") "Receiving" else "Sending"
+                        else -> "Paused"
+                    }
+                    val statusColor = when {
+                        item.isQueued -> Color(0xFF596579)
+                        item.isRecovering -> Color(0xFF007AFF)
+                        else -> Color(0xFFF1B677)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HomeSvgIcon(
+                            rawResId = R.raw.queued_file_icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(width = 43.dp, height = 45.dp)
+                        )
+
+                        Spacer(modifier = Modifier.width(12.dp))
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = item.fileName,
+                                fontFamily = RobotoFontFamily,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = Color.Black,
+                                lineHeight = 20.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = directionLabel,
+                                    fontFamily = RobotoFontFamily,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = Color(0xFF444654),
+                                    lineHeight = 18.sp
+                                )
+                                Text(
+                                    text = " · ",
+                                    fontFamily = RobotoFontFamily,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF444654),
+                                    lineHeight = 18.sp
+                                )
+                                Text(
+                                    text = relativeTime,
+                                    fontFamily = RobotoFontFamily,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = Color(0xFF444654),
+                                    lineHeight = 18.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (!item.isQueued) {
+                                Box(
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White)
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    ClipSyncCrossfadeText(
+                                        text = "$percent%",
+                                        fontFamily = RobotoFontFamily,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFF05A10D),
+                                        verticalOffsetDp = 2f
+                                    )
+                                }
+                            }
+
+                            val animatedStatusColor by androidx.compose.animation.animateColorAsState(
+                                targetValue = statusColor,
+                                animationSpec = tween(180),
+                                label = "tray_status_color"
+                            )
+                            val isPausedRow = !item.isQueued && !item.isRecovering
+                            Box(
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White)
+                                    .then(
+                                        if (isPausedRow) {
+                                            Modifier.tactileClickable(
+                                                pressedScale = 0.92f,
+                                                haptic = HapticKind.UI,
+                                                onClick = { onResume(item) }
+                                            )
+                                        } else Modifier
+                                    )
+                                    .padding(horizontal = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isPausedRow) "Resume" else statusText,
+                                    fontFamily = RobotoFontFamily,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isPausedRow) Color(0xFF007AFF) else animatedStatusColor
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .tactileClickable(
+                                        pressedScale = 0.86f,
+                                        haptic = HapticKind.UI,
+                                        onClick = { onCancel(item) }
+                                    )
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.06f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Cancel ${item.fileName}",
+                                    tint = Color(0xFF444654),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ============================================================================
 // CONNECTION ROUTE CARD (Status section)
 // ============================================================================
 
 @Composable
+private fun LowSpeedUploadCard(
+    alert: TransferHealthMonitor.LowSpeedAlert,
+    onContinueAnyway: () -> Unit,
+    onLaterOnWifi: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val speedLabel = TransferHealthMonitor.formatSpeedString(alert.rollingBytesPerSec)
+    val subtitle = buildString {
+        append("Upload is very slow ($speedLabel)")
+        if (alert.hasRetries) append(" · Retries detected")
+    }
+    GlassCard(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = subtitle,
+                fontFamily = RobotoFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 13.sp,
+                color = Color(0xFF1A1B23)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .tactileClickable(pressedScale = 0.96f, haptic = HapticKind.UI, onClick = onLaterOnWifi)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.06f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Later on Wi-Fi",
+                        fontFamily = RobotoFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp,
+                        color = Color(0xFF1A1B23)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .tactileClickable(pressedScale = 0.96f, haptic = HapticKind.CONFIRM, onClick = onContinueAnyway)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF007AFF)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Continue anyway",
+                        fontFamily = RobotoFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InternalStallRecoveryDialog(
+    alert: LocalSyncManager.InternalStallAlert,
+    isRecovering: Boolean,
+    onResetSession: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = { if (!isRecovering) onDismiss() }) {
+        val cardShape = RoundedCornerShape(24.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = 10.dp,
+                    shape = cardShape,
+                    ambientColor = Color.Black.copy(alpha = 0.08f),
+                    spotColor = Color.Black.copy(alpha = 0.08f)
+                )
+                .clip(cardShape)
+                .background(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFF7A94FA),
+                            Color(0xFF9EB8FA),
+                            Color(0xFFD9FAFC)
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+                    )
+                )
+                .background(Color.White.copy(alpha = 0.73f))
+                .border(1.dp, Color(0xCCFFFFFF), cardShape)
+                .padding(18.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFAAB8F3)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            HomeSvgIcon(
+                                rawResId = R.raw.settings_wifi_bad,
+                                modifier = Modifier.size(18.dp),
+                                colorFilter = ColorFilter.tint(Color(0xFF3352D6))
+                            )
+                        }
+                        Text(
+                            text = "Transfer session stopped responding",
+                            fontFamily = RobotoFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 17.sp,
+                            lineHeight = 20.sp,
+                            letterSpacing = (-0.02).em,
+                            color = Color(0xFF151830),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = alert.diagnosticSummary,
+                            fontFamily = RobotoFontFamily,
+                            fontWeight = FontWeight.Normal,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = Color(0xFF323952)
+                        )
+                        Text(
+                            text = "Resetting the session safely clears stuck connections without unpairing your devices.",
+                            fontFamily = RobotoFontFamily,
+                            fontWeight = FontWeight.Normal,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = Color(0xFF323952)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xC7FFFFFF))
+                            .border(1.dp, Color(0xE6FFFFFF), CircleShape)
+                            .then(
+                                if (!isRecovering) {
+                                    Modifier.tactileClickable(
+                                        pressedScale = 0.96f,
+                                        haptic = HapticKind.UI,
+                                        onClick = onDismiss
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Dismiss",
+                            fontFamily = RobotoFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = Color(0xFF25294C),
+                            maxLines = 1
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF4648D4))
+                            .then(
+                                if (!isRecovering) {
+                                    Modifier.tactileClickable(
+                                        pressedScale = 0.96f,
+                                        haptic = HapticKind.CONFIRM,
+                                        onClick = onResetSession
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isRecovering) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Text(
+                                text = "Reset",
+                                fontFamily = RobotoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ConnectionRouteCard(
     syncState: LocalSyncManager.SyncState,
     activeNetworkName: String,
+    transportBadge: String = "Wi-Fi",
+    healthPercent: Int = 100,
     isReceiving: Boolean = false,
     receiveProgress: Float = 0f,
-    receiveSpeedString: String = ""
+    receiveSpeedString: String = "",
+    isCloudTransferActive: Boolean = false,
+    showShadow: Boolean = true,
+    modifier: Modifier = Modifier
 ) {
-    val isSending = syncState is LocalSyncManager.SyncState.Streaming
-    val isStreaming = isSending || isReceiving
-    val progress = if (isSending) (syncState as LocalSyncManager.SyncState.Streaming).progress else if (isReceiving) receiveProgress else 0f
-    val speedStr = if (isSending) (syncState as LocalSyncManager.SyncState.Streaming).speedString else if (isReceiving) (if (receiveSpeedString.isNotEmpty()) receiveSpeedString else "Calculating...") else "0 MB/s"
+    val context = LocalContext.current
+    val pausedChoice = syncState as? LocalSyncManager.SyncState.PausedAwaitingChoice
+    val userPaused = syncState as? LocalSyncManager.SyncState.UserPaused
+    val processingState = syncState as? LocalSyncManager.SyncState.Processing
+    val streamingState = syncState as? LocalSyncManager.SyncState.Streaming
+    val isProcessing = processingState != null
+    val isUserPaused = userPaused != null
+    val isSending = streamingState != null && streamingState.direction != "receive"
+    val isCloudReceiving = streamingState != null && streamingState.direction == "receive"
+    val isStreaming = isProcessing || isSending || isCloudReceiving || isReceiving || pausedChoice != null || isUserPaused
+    val progress = when {
+        pausedChoice != null -> pausedChoice.progress
+        userPaused != null -> userPaused.progress
+        isProcessing -> processingState.progress
+        streamingState != null -> streamingState.progress
+        isReceiving -> receiveProgress
+        else -> 0f
+    }
+    val speedStr = when {
+        isUserPaused -> "Paused"
+        isProcessing -> "Processing..."
+        streamingState != null -> streamingState.speedString
+        isReceiving -> if (receiveSpeedString.isNotEmpty()) receiveSpeedString else "Calculating..."
+        else -> "0 MB/s"
+    }
+    val activeTransferId = userPaused?.transferId ?: streamingState?.transferId ?: pausedChoice?.transferId
+    val activeDirection = userPaused?.direction ?: streamingState?.direction ?: pausedChoice?.direction ?: if (isReceiving) "receive" else "send"
+    val showCancelAction = isProcessing || isSending || isCloudReceiving || isReceiving || isUserPaused
 
-    GlassCard {
+    GlassCard(modifier = modifier, showShadow = showShadow) {
         Column(modifier = Modifier.padding(top = 24.dp, bottom = 16.dp, start = 16.dp, end = 16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1031,14 +1816,14 @@ private fun ConnectionRouteCard(
                             modifier = Modifier.size(width = 18.dp, height = 10.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(
+                        ClipSyncCrossfadeText(
                             text = activeNetworkName,
                             fontFamily = RobotoFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
                             color = Color(0xFF1A1B23),
-                            lineHeight = 20.sp,
-                            maxLines = 1
+                            maxLines = 1,
+                            verticalOffsetDp = 2f
                         )
                     }
                 }
@@ -1051,49 +1836,167 @@ private fun ConnectionRouteCard(
                         lineHeight = 15.sp
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (isStreaming) "SYNCING" else "READY",
+                    ClipSyncCrossfadeText(
+                        text = when {
+                            isProcessing -> "PROCESSING"
+                            isUserPaused -> "PAUSED"
+                            isStreaming -> "SYNCING"
+                            else -> "READY"
+                        },
                         fontFamily = RobotoFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = Color(0xFF1A1B23),
-                        lineHeight = 20.sp
+                        color = when {
+                            isProcessing -> Color(0xFF0A84FF)
+                            isUserPaused -> Color(0xFFD9822B)
+                            else -> Color(0xFF1A1B23)
+                        },
+                        verticalOffsetDp = 2f
                     )
                 }
             }
             
             Spacer(modifier = Modifier.height(24.dp))
             
-            if (isStreaming) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isSending) "SENDING..." else "RECEIVING...",
-                        fontFamily = RobotoFontFamily,
-                        fontSize = 11.sp,
-                        color = Color(0xFF1A1B23),
-                        lineHeight = 15.sp
+            AnimatedVisibility(
+                visible = isStreaming,
+                enter = fadeIn(tween(180)) + androidx.compose.animation.expandVertically(ClipSyncMotion.smoothSpring()),
+                exit = fadeOut(tween(140)) + androidx.compose.animation.shrinkVertically(tween(140))
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = when {
+                                isProcessing -> "PROCESSING • ${processingState.fileName}"
+                                isUserPaused -> "PAUSED • ${userPaused.fileName}"
+                                isSending -> "SENDING..."
+                                else -> "RECEIVING..."
+                            },
+                            fontFamily = RobotoFontFamily,
+                            fontSize = 11.sp,
+                            color = when {
+                                isProcessing -> Color(0xFF0A84FF)
+                                isUserPaused -> Color(0xFFD9822B)
+                                else -> Color(0xFF1A1B23)
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            lineHeight = 15.sp
+                        )
+                        val pct = (progress.coerceIn(0f, 1f) * 100).toInt()
+                        val progressLabel = when {
+                            isProcessing && processingState.indeterminate ->
+                                if (processingState.bytesProcessed > 0L) LocalSyncManager.formatByteSize(processingState.bytesProcessed) else "PREPARING"
+                            isProcessing && processingState.totalBytes > 0L && processingState.bytesProcessed > 0L ->
+                                "$pct% • ${LocalSyncManager.formatByteProgress(processingState.bytesProcessed, processingState.totalBytes)}"
+                            isProcessing -> "$pct%"
+                            isUserPaused -> "$pct% PAUSED"
+                            else -> "$pct% COMPLETE"
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ClipSyncCrossfadeText(
+                                text = progressLabel,
+                                fontFamily = RobotoFontFamily,
+                                fontSize = 12.sp,
+                                color = Color(0xFF1A1B23),
+                                verticalOffsetDp = 2f
+                            )
+                            if (isUserPaused && !userPaused.transferId.isNullOrBlank()) {
+                                Text(
+                                    text = "Resume",
+                                    fontFamily = RobotoFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF007AFF),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF007AFF).copy(alpha = 0.12f))
+                                        .clickable {
+                                            LocalSyncManager.resumeUserPausedTransfer(context, userPaused.transferId)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            if (showCancelAction) {
+                                Text(
+                                    text = "Cancel",
+                                    fontFamily = RobotoFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFD93025),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFFD93025).copy(alpha = 0.12f))
+                                        .clickable {
+                                            if (isProcessing) {
+                                                LocalSyncManager.cancelProcessing(context)
+                                            } else {
+                                                LocalSyncManager.cancelTransfer(
+                                                    context = context,
+                                                    transferId = activeTransferId,
+                                                    notifyPeer = true,
+                                                    direction = activeDirection
+                                                )
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+
+            if (isProcessing) {
+                if (processingState.indeterminate) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp)),
+                        color = Color(0xFF0A84FF),
+                        trackColor = Color(0xFF0A84FF).copy(alpha = 0.18f)
                     )
-                    Text(
-                        text = "${(progress * 100).toInt()}% COMPLETE",
-                        fontFamily = RobotoFontFamily,
-                        fontSize = 12.sp,
-                        color = Color(0xFF1A1B23),
-                        lineHeight = 15.sp
+                } else {
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp)),
+                        color = Color(0xFF0A84FF),
+                        trackColor = Color(0xFF0A84FF).copy(alpha = 0.18f)
                     )
                 }
-                
                 Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "File sharing will start once processing is done",
+                    fontFamily = RobotoFontFamily,
+                    fontSize = 11.sp,
+                    color = Color(0xFF444654).copy(alpha = 0.85f),
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    lineHeight = 15.sp
+                )
+            } else {
+                SegmentedProgressBar(
+                    progress = if (isStreaming) progress else 1f,
+                    segments = 13,
+                    isTransferring = isStreaming && !isProcessing && !isUserPaused,
+                    isCloud = isCloudTransferActive,
+                    modifier = Modifier.padding(start = 4.dp, end = 4.dp)
+                )
             }
-            
-            SegmentedProgressBar(
-                progress = if (isStreaming) progress else 1f, 
-                segments = 13,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp)
-            )
             
             Spacer(modifier = Modifier.height(24.dp))
             
@@ -1132,13 +2035,13 @@ private fun ConnectionRouteCard(
                         color = Color(0xFF444654).copy(alpha = 0.6f),
                         lineHeight = 13.5.sp
                     )
-                    Text(
-                        text = "Wi-Fi",
+                    ClipSyncCrossfadeText(
+                        text = if (isCloudTransferActive) "Internet (R2)" else transportBadge,
                         fontFamily = RobotoFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
                         color = Color(0xFF1A1B23),
-                        lineHeight = 16.sp
+                        verticalOffsetDp = 2f
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -1150,7 +2053,7 @@ private fun ConnectionRouteCard(
                         lineHeight = 13.5.sp
                     )
                     Text(
-                        text = "100%",
+                        text = "$healthPercent%",
                         fontFamily = RobotoFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
@@ -1171,6 +2074,8 @@ private fun ConnectionRouteCard(
 private fun SegmentedProgressBar(
     progress: Float,
     segments: Int,
+    isTransferring: Boolean = false,
+    isCloud: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val filledSegments = (progress * segments).toInt()
@@ -1181,17 +2086,30 @@ private fun SegmentedProgressBar(
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         for (i in 0 until segments) {
+            val baseColor = when {
+                isCloud -> {
+                    // Smooth gradient from Cloudflare signature orange (#F38020) to (#FAAD3F)
+                    val t = if (segments > 1) i.toFloat() / (segments - 1).toFloat() else 0f
+                    Color(
+                        red = 0.953f + (0.980f - 0.953f) * t,
+                        green = 0.502f + (0.678f - 0.502f) * t,
+                        blue = 0.125f + (0.247f - 0.125f) * t
+                    )
+                }
+                isTransferring -> Color(0xFF34C759) // Green meter for local Wi-Fi transfer
+                else -> Color(0xFF0A84FF)
+            }
+            val segColor by androidx.compose.animation.animateColorAsState(
+                targetValue = if (i < filledSegments) baseColor.copy(alpha = 0.9f) else baseColor.copy(alpha = 0.2f),
+                animationSpec = tween(durationMillis = if (isCloud) 650 else 220),
+                label = "seg_color_$i"
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(4.dp))
-                    .background(
-                        if (i < filledSegments)
-                            Color(0xFF0A84FF).copy(alpha = 0.8f)
-                        else
-                            Color(0xFF0A84FF).copy(alpha = 0.2f)
-                    )
+                    .background(segColor)
             )
         }
     }
@@ -1220,9 +2138,16 @@ private fun SyncToggleCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
+                val view = LocalView.current
+                val iconAlpha by animateFloatAsState(
+                    targetValue = if (isChecked) 1f else 0.55f,
+                    animationSpec = tween(180),
+                    label = "sync_icon_alpha"
+                )
                 Box(
                     modifier = Modifier
                         .size(40.dp)
+                        .graphicsLayer { alpha = iconAlpha }
                         .shadow(
                             elevation = 1.dp,
                             shape = RoundedCornerShape(12.dp),
@@ -1246,7 +2171,10 @@ private fun SyncToggleCard(
                 }
                 Switch(
                     checked = isChecked,
-                    onCheckedChange = onCheckedChange,
+                    onCheckedChange = {
+                        HapticUtil.performToggleHaptic(view)
+                        onCheckedChange(it)
+                    },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color.White,
                         checkedTrackColor = Color(0xFF0A84FF),
@@ -1313,9 +2241,9 @@ private fun QuickActionButton(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
+        modifier = Modifier.tactileClickable(
+            pressedScale = 0.93f,
+            haptic = HapticKind.VIRTUAL_KEY,
             onClick = onClick
         )
     ) {

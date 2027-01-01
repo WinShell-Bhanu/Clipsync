@@ -163,20 +163,80 @@ class PairingManager: ObservableObject {
     }
     
     
+    /// Completes a BLE-only pairing (both "local" and "hybrid" modes) after ECDH + SAS confirmation.
+    func completeBlePairing(pairingId: String, androidDeviceName: String, syncMode: String) {
+        stopListening()
+        unpairingListener?.remove()
+        unpairingListener = nil
+
+        let normalizedMode = (syncMode == "local") ? "local" : "hybrid"
+        let displayName = androidDeviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Android Device"
+            : androidDeviceName
+
+        let keySaved = KeychainHelper.save(pairingId, for: "current_pairing_id")
+        if !keySaved {
+            BlePairingLog.event(
+                "PAIRING_PERSISTENCE_FAILED",
+                state: "completeBlePairing",
+                ok: false,
+                error: "Failed to save pairingId to Keychain; falling back to UserDefaults"
+            )
+        }
+        UserDefaults.standard.set(pairingId, forKey: "current_pairing_id")
+        UserDefaults.standard.set(displayName, forKey: "paired_device_name")
+        UserDefaults.standard.set(normalizedMode, forKey: "sync_mode")
+        UserDefaults.standard.set(false, forKey: "is_setup_complete")
+
+        let applyState: () -> Void = {
+            self.pairingId = pairingId
+            self.pairedDeviceName = displayName
+            self.isPaired = true
+            self.pairingError = nil
+            self.isSetupComplete = false
+
+            // Re-publish Bonjour TXT record now that pairingId exists.
+            ClipSyncServer.shared.stop()
+            ClipSyncServer.shared.start()
+            WakeupReceiver.shared.start()
+
+            if normalizedMode != "local" {
+                _ = FirebaseManager.shared
+                ClipboardManager.shared.listenForAndroidClipboard()
+                self.startMonitoringPairingStatus(pairingId: pairingId)
+            }
+        }
+
+        if Thread.isMainThread {
+            applyState()
+        } else {
+            DispatchQueue.main.async(execute: applyState)
+        }
+    }
+
     // MARK: - Unpairing
     
     /// Watches the pairing document for deletion so the Mac can react to a remote unpair from Android.
     func startMonitoringPairingStatus(pairingId: String) {
         guard !isLocalOnlyMode else { return }
         unpairingListener?.remove()
+        var hasSeenDocumentExist = false
         
         unpairingListener = db.collection("pairings").document(pairingId)
             .addSnapshotListener { [weak self] snapshot, error in
                 guard let self = self else { return }
                 
                 if error != nil { return }
+                guard let snapshot = snapshot else { return }
                 
-                if let snapshot = snapshot, !snapshot.exists {
+                if snapshot.exists {
+                    hasSeenDocumentExist = true
+                    return
+                }
+                
+                // Only unpair once we have observed this document exist at least once,
+                // avoiding false unpairs while Android's initial Firestore write is in flight.
+                if hasSeenDocumentExist {
                     self.unpair()
                 }
             }
@@ -206,24 +266,41 @@ class PairingManager: ObservableObject {
             return
         }
         
+        var completed = false
+        var timeoutWorkItem: DispatchWorkItem?
+        let finishOnce: (Error?) -> Void = { [weak self] error in
+            DispatchQueue.main.async {
+                guard !completed else { return }
+                completed = true
+                timeoutWorkItem?.cancel()
+                timeoutWorkItem = nil
+                self?.unpair()
+                if let error = error {
+                    onFailure(error)
+                } else {
+                    onSuccess()
+                }
+            }
+        }
+
+        // Guard against hanging indefinitely when offline or Firestore is unreachable.
+        let workItem = DispatchWorkItem {
+            finishOnce(NSError(domain: "ClipSync", code: -1001, userInfo: [NSLocalizedDescriptionKey: "Remote pairing cleanup timed out."]))
+        }
+        timeoutWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: workItem)
+
         db.collection("pairings")
             .document(pairingId)
-            .delete { [weak self] error in
-                DispatchQueue.main.async {
-                    if let error = error {
-                        self?.unpair()
-                        onFailure(error)
-                    } else {
-                        self?.unpair()
-                        onSuccess()
-                    }
-                }
+            .delete { error in
+                finishOnce(error)
             }
     }
     
     
     /// Resets all in-memory paired state, wipes UserDefaults keys, and stops clipboard sync.
     func unpair() {
+        stopListening()
         unpairingListener?.remove()
         unpairingListener = nil
         
@@ -237,9 +314,13 @@ class PairingManager: ObservableObject {
         }
         
         KeychainHelper.delete(for: "current_pairing_id")
+        KeychainHelper.delete(for: "encryption_key")
         UserDefaults.standard.removeObject(forKey: "current_pairing_id")
         UserDefaults.standard.removeObject(forKey: "paired_device_name")
         UserDefaults.standard.removeObject(forKey: "is_setup_complete")
+        UserDefaults.standard.removeObject(forKey: "selected_country_name")
+        UserDefaults.standard.removeObject(forKey: "server_region")
+        UserDefaults.standard.set(0, forKey: MacSettingsStore.sharedRevisionKey)
         
         ClipboardManager.shared.clearHistory()
         ClipboardManager.shared.stopMonitoring()
@@ -265,16 +346,20 @@ class PairingManager: ObservableObject {
             
             // Validate the pairing still exists in Firestore; if the Android side
             // deleted it while the Mac was turned off, unpair gracefully.
-            db.collection("pairings").document(savedPairingId).getDocument { [weak self] snapshot, _ in
+            // Never unpair on transient network/auth errors (error != nil).
+            db.collection("pairings").document(savedPairingId).getDocument { [weak self] snapshot, error in
                 guard let self = self else { return }
+                if error != nil {
+                    // Transient network/auth error — keep local pairing and attach listener when ready.
+                    self.startMonitoringPairingStatus(pairingId: savedPairingId)
+                    return
+                }
                 
                 if let snapshot = snapshot, snapshot.exists {
                     // Pairing is valid — start monitoring for remote unpairs
                     self.startMonitoringPairingStatus(pairingId: savedPairingId)
                 } else {
-                    // Pairing document was verified deleted remotely.
-                    // Instead of instantly unpairing (which causes ghost resets on edge cases),
-                    // we log it and gracefully unpair on the main thread.
+                    // Pairing document was confirmed deleted remotely (error == nil && !exists).
                     DispatchQueue.main.async {
                         self.unpair()
                     }

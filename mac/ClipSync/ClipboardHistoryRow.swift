@@ -41,6 +41,7 @@ struct ClipboardHistoryRow: View {
                         .foregroundColor(.black.opacity(0.3))
                         .tracking(2)
                         .lineLimit(1)
+                        .transition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -48,9 +49,13 @@ struct ClipboardHistoryRow: View {
     }
 
 
-    private func timeAgo(from date: Date) -> String {
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
-        return formatter.localizedString(for: date, relativeTo: Date())
+        return formatter
+    }()
+
+    private func timeAgo(from date: Date) -> String {
+        Self.relativeFormatter.localizedString(for: date, relativeTo: Date())
     }
 }

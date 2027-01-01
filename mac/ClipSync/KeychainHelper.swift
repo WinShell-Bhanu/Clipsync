@@ -5,7 +5,7 @@
 import Foundation
 import Security
 
-enum KeychainHelper {
+nonisolated enum KeychainHelper {
     private static let service = "com.clipsync.encryption"
 
     // MARK: - Legacy API Compatibility

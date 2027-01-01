@@ -1,6 +1,12 @@
-const { onSchedule } = require("firebase-functions/v2/scheduler");
-const { onDocumentCreated } = require("firebase-functions/v2/firestore");
+const {onSchedule} = require("firebase-functions/v2/scheduler");
+const {onDocumentCreated} = require("firebase-functions/v2/firestore");
+const {onRequest} = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
+const {R2_SECRETS} = require("./r2Client");
+const {
+  handleCloudTransferHttp,
+  runScheduledCloudCleanup,
+} = require("./cloudFallback");
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -194,6 +200,63 @@ exports.notifyPairedDevice = onDocumentCreated("clipboardItems/{docId}", async (
     await admin.messaging().send(message);
     console.log(`Successfully sent wake_up push to device: ${destinationDeviceId}`);
   } catch (error) {
-    console.error(`Error sending wake_up push to device: ${destinationDeviceId}`, error);
+    const errCode = error &&
+      (error.code || (error.errorInfo && error.errorInfo.code));
+    if (
+      errCode === "messaging/registration-token-not-registered" ||
+      errCode === "messaging/invalid-registration-token"
+    ) {
+      console.warn(
+          `Pruning stale FCM token for ${destinationDeviceId} (${errCode})`,
+      );
+      try {
+        await tokenQuery.docs[0].ref.delete();
+      } catch (deleteErr) {
+        console.error(
+            `Failed to delete stale FCM token for ${destinationDeviceId}`,
+            deleteErr,
+        );
+      }
+    } else {
+      console.error(
+          `Error sending wake_up push to ${destinationDeviceId}`,
+          error,
+      );
+    }
   }
+});
+
+const CLOUD_FUNCTION_REGION =
+  process.env.GCLOUD_PROJECT === "clipsyncind" ? "asia-south1" : "us-central1";
+
+/**
+ * HTTPS control plane for ClipSync Cloud Fallback (Cloudflare R2).
+ * Routes POST /v1/<operation> for device key registration, receiver-confirmed
+ * offset continuation, quota reservation, presigned PUT/part/GET URLs,
+ * completion, cancellation, and object deletion.
+ */
+exports.cloudTransfer = onRequest({
+  region: CLOUD_FUNCTION_REGION,
+  secrets: R2_SECRETS,
+  memory: "512MiB",
+  timeoutSeconds: 120,
+  maxInstances: 20,
+}, async (req, res) => {
+  await handleCloudTransferHttp(db, req, res);
+});
+
+/**
+ * Cleans up abandoned/expired cloud fallback transfers, aborts incomplete R2
+ * multipart uploads, deletes expired objects, releases unused quota
+ * reservations, and prunes expired replay-protection nonces.
+ */
+exports.cleanupCloudTransfers = onSchedule({
+  region: CLOUD_FUNCTION_REGION,
+  schedule: "every 60 minutes",
+  secrets: R2_SECRETS,
+  memory: "256MiB",
+  timeoutSeconds: 300,
+}, async () => {
+  await runScheduledCloudCleanup(db);
+  return null;
 });

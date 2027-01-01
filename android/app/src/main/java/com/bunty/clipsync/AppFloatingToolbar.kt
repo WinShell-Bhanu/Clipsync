@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -18,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
@@ -34,21 +36,26 @@ fun LiquidGlassNavBar(
     onItemSelected: (Int) -> Unit
 ) {
     val density = LocalDensity.current
+    val reduceMotion = rememberReducedMotion()
     var itemWidths by remember { mutableStateOf(List(items.size) { 0.dp }) }
     var itemOffsets by remember { mutableStateOf(List(items.size) { 0.dp }) }
 
-    // Sliding Pill state – reads measured tab positions
     val targetWidth = if (selectedIndex in items.indices) itemWidths[selectedIndex] else 0.dp
     val targetOffset = if (selectedIndex in items.indices) itemOffsets[selectedIndex] else 0.dp
 
+    val pillSpec = if (reduceMotion) {
+        androidx.compose.animation.core.tween<androidx.compose.ui.unit.Dp>(120)
+    } else {
+        spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessLow)
+    }
     val pillWidth by animateDpAsState(
         targetValue = targetWidth,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessLow),
+        animationSpec = pillSpec,
         label = "pillWidth"
     )
     val pillOffset by animateDpAsState(
         targetValue = targetOffset,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessLow),
+        animationSpec = pillSpec,
         label = "pillOffset"
     )
 
@@ -71,7 +78,6 @@ fun LiquidGlassNavBar(
             )
             .padding(8.dp)
     ) {
-        // Sliding blue pill indicator
         if (targetWidth > 0.dp) {
             Box(
                 modifier = Modifier
@@ -83,46 +89,20 @@ fun LiquidGlassNavBar(
             )
         }
 
-        // Tabs Row – rendered on top of the pill
         Row(
             modifier = Modifier.wrapContentWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEachIndexed { index, item ->
                 val isSelected = selectedIndex == index
+                val tabInteraction = remember { MutableInteractionSource() }
 
-                // Lottie animation: play once forward when tab is selected
-                val lottieComposition by rememberLottieComposition(
-                    LottieCompositionSpec.RawRes(item.lottieResId)
-                )
-                var isPlaying by rememberSaveable { mutableStateOf(false) }
-                val lottieProgress by animateLottieCompositionAsState(
-                    composition = lottieComposition,
-                    isPlaying = isPlaying,
-                    iterations = 1,
-                    restartOnPlay = true
-                )
-
-                // Trigger animation once when this tab becomes selected
-                LaunchedEffect(isSelected) {
-                    if (isSelected) {
-                        isPlaying = false
-                        isPlaying = true
-                    }
-                }
-                // Stop after animation completes
-                LaunchedEffect(lottieProgress) {
-                    if (lottieProgress == 1f) isPlaying = false
-                }
-
-                // Label width: expands when selected
                 val labelWidth by animateDpAsState(
-                    targetValue = if (isSelected) 60.dp else 0.dp,
-                    animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessLow),
+                    targetValue = if (isSelected) 64.dp else 0.dp,
+                    animationSpec = pillSpec,
                     label = "labelWidth"
                 )
-
-                // Icon tint: white when selected, muted dark when not
+                val labelAlpha = (labelWidth.value / 64f).coerceIn(0f, 1f)
                 val iconColor by animateColorAsState(
                     targetValue = if (isSelected) Color.White else Color(0xFF4A4E69),
                     animationSpec = spring(stiffness = Spring.StiffnessLow),
@@ -148,9 +128,14 @@ fun LiquidGlassNavBar(
                             }
                         }
                         .height(48.dp)
+                        .tactilePressScale(
+                            interactionSource = tabInteraction,
+                            pressedScale = 0.94f,
+                            pressedAlpha = 0.90f
+                        )
                         .clip(RoundedCornerShape(percent = 50))
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = tabInteraction,
                             indication = null
                         ) {
                             item.onClick()
@@ -158,27 +143,56 @@ fun LiquidGlassNavBar(
                         }
                         .padding(horizontal = 16.dp)
                 ) {
-                    LottieAnimation(
-                        composition = lottieComposition,
-                        progress = { lottieProgress },
-                        modifier = Modifier.size(26.dp),
-                        dynamicProperties = rememberLottieDynamicProperties(
-                            rememberLottieDynamicProperty(
-                                property = LottieProperty.COLOR,
-                                value = android.graphics.Color.parseColor(
-                                    if (isSelected) "#FFFFFF" else "#4A4E69"
+                    if (item.lottieResId != null) {
+                        val lottieComposition by rememberLottieComposition(
+                            LottieCompositionSpec.RawRes(item.lottieResId)
+                        )
+                        var isPlaying by rememberSaveable { mutableStateOf(false) }
+                        val lottieProgress by animateLottieCompositionAsState(
+                            composition = lottieComposition,
+                            isPlaying = isPlaying,
+                            iterations = 1,
+                            restartOnPlay = true
+                        )
+                        LaunchedEffect(isSelected) {
+                            if (isSelected) {
+                                isPlaying = false
+                                isPlaying = true
+                            }
+                        }
+                        LaunchedEffect(lottieProgress) {
+                            if (lottieProgress == 1f) isPlaying = false
+                        }
+                        LottieAnimation(
+                            composition = lottieComposition,
+                            progress = { lottieProgress },
+                            modifier = Modifier.size(26.dp),
+                            dynamicProperties = rememberLottieDynamicProperties(
+                                rememberLottieDynamicProperty(
+                                    property = LottieProperty.COLOR,
+                                    value = android.graphics.Color.parseColor(
+                                        if (isSelected) "#FFFFFF" else "#4A4E69"
+                                    ),
+                                    keyPath = arrayOf("**")
                                 ),
-                                keyPath = arrayOf("**")
-                            ),
-                            rememberLottieDynamicProperty(
-                                property = LottieProperty.STROKE_COLOR,
-                                value = android.graphics.Color.parseColor(
-                                    if (isSelected) "#FFFFFF" else "#4A4E69"
-                                ),
-                                keyPath = arrayOf("**")
+                                rememberLottieDynamicProperty(
+                                    property = LottieProperty.STROKE_COLOR,
+                                    value = android.graphics.Color.parseColor(
+                                        if (isSelected) "#FFFFFF" else "#4A4E69"
+                                    ),
+                                    keyPath = arrayOf("**")
+                                )
                             )
                         )
-                    )
+                    } else if (item.iconVector != null) {
+                        // Supports vector icon tabs without requiring a Lottie file.
+                        Icon(
+                            imageVector = item.iconVector,
+                            contentDescription = item.label,
+                            tint = iconColor,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
 
                     if (labelWidth > 5.dp) {
                         Spacer(modifier = Modifier.width(8.dp))
@@ -187,7 +201,9 @@ fun LiquidGlassNavBar(
                             color = Color.White,
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
-                            modifier = Modifier.width(labelWidth)
+                            modifier = Modifier
+                                .width(labelWidth)
+                                .graphicsLayer { alpha = labelAlpha }
                         )
                     }
                 }

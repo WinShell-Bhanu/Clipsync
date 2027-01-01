@@ -10,11 +10,13 @@ struct WiFiConnect: View {
     @ObservedObject private var wakeup  = WakeupReceiver.shared
 
     // Derived step states
-    private var step1Done:   Bool { server.isListening }
-    private var step2Done:   Bool { wakeup.lastPing != nil }
-    private var step3Active: Bool { server.transferProgress > 0 && server.transferProgress < 1 }
-    private var step3Done:   Bool { server.transferProgress >= 1 }
+    private var step1Done:      Bool { server.isListening }
+    private var step2Done:      Bool { wakeup.lastPing != nil || server.hasActiveClient || server.didAcceptClientConnection || wakeup.isAndroidSubscribed }
+    private var handshakeReady: Bool { server.hasActiveClient || server.didAcceptClientConnection || wakeup.lastPing != nil || wakeup.isAndroidSubscribed }
+    private var step3Done:      Bool { handshakeReady || navigateToConnected }
+    private var step3Active:    Bool { step2Done && !step3Done }
     @State private var navigateToConnected = false
+    @State private var didScheduleAdvance = false
     @State private var hasFailed = false
 
     var body: some View {
@@ -60,7 +62,7 @@ struct WiFiConnect: View {
                 .frame(width: 362, height: 288)
                 .position(x: 295.0, y: 389.0)
 
-            // ── Step 1: TCP server listening ─────────────────────────────────
+            // Step 1: TCP server listening
             StepRow(
                 done:     step1Done,
                 active:   !step1Done,
@@ -69,7 +71,7 @@ struct WiFiConnect: View {
             )
             .position(x: 285.0, y: 282.0)
 
-            // ── Step 2: Android wakeup ping received ─────────────────────────
+            // Step 2: Android wakeup ping received
             StepRow(
                 done:     step2Done,
                 active:   step1Done && !step2Done,
@@ -79,14 +81,14 @@ struct WiFiConnect: View {
             )
             .position(x: 285.0, y: 364.0)
 
-            // ── Step 3: Transfer in progress / done ──────────────────────────
+            // Step 3: Secure Handshake
             StepRow(
-                done:     step3Done || navigateToConnected,
-                active:   step3Active && !navigateToConnected,
+                done:     step3Done,
+                active:   step3Active,
                 label:    "Secure Handshake",
-                sublabel: hasFailed 
-                    ? "Couldn't reach Mac — check Wi-Fi" 
-                    : (navigateToConnected ? "Handshake complete ✓" : "Waiting for Android...")
+                sublabel: hasFailed
+                    ? "Couldn't reach Mac — check Wi-Fi"
+                    : (step3Done ? "Handshake complete ✓" : "Waiting for Android...")
             )
             .position(x: 285.0, y: 449.0)
         }
@@ -94,20 +96,26 @@ struct WiFiConnect: View {
         .onAppear {
             ClipSyncServer.shared.start()
             WakeupReceiver.shared.start()
+            if handshakeReady {
+                scheduleAdvanceToConnected()
+            }
         }
-        .onChange(of: step2Done) { oldValue, newValue in
-            // No longer automatically advancing just because we got a ping. Must wait for TCP connection.
-        }
-        .onChange(of: server.hasActiveClient) { oldValue, newValue in
-            if newValue == true {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    navigateToConnected = true
-                }
+        .onChange(of: handshakeReady) { _, newValue in
+            if newValue {
+                scheduleAdvanceToConnected()
             }
         }
 
         .navigationDestination(isPresented: $navigateToConnected) {
             ConnectedScreen()
+        }
+    }
+
+    private func scheduleAdvanceToConnected() {
+        guard !didScheduleAdvance && !navigateToConnected else { return }
+        didScheduleAdvance = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            navigateToConnected = true
         }
     }
 }

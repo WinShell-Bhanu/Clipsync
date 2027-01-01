@@ -1,5 +1,6 @@
 package com.bunty.clipsync
 
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -89,15 +90,18 @@ fun PermissionPageScreen(modifier: Modifier = Modifier, onFinishSetup: () -> Uni
     )
     
 
-    LaunchedEffect(Unit) {
-        while(true) {
-            checkedStates[0] = PermissionHelper.isAccessibilityEnabled(context)
-            checkedStates[1] = PermissionHelper.isNotificationsEnabled(context)
-            checkedStates[2] = PermissionHelper.isOverlayEnabled(context)
-            checkedStates[3] = PermissionHelper.isNotificationAccessEnabled(context)
-            checkedStates[4] = PermissionHelper.isSmsPermissionEnabled(context)
-            checkedStates[5] = PermissionHelper.isBatteryOptimizationIgnored(context)
-            delay(1000)
+    val permissionLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(permissionLifecycleOwner) {
+        permissionLifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                checkedStates[0] = PermissionHelper.isAccessibilityEnabled(context)
+                checkedStates[1] = PermissionHelper.isNotificationsEnabled(context)
+                checkedStates[2] = PermissionHelper.isOverlayEnabled(context)
+                checkedStates[3] = PermissionHelper.isNotificationAccessEnabled(context)
+                checkedStates[4] = PermissionHelper.isSmsPermissionEnabled(context)
+                checkedStates[5] = PermissionHelper.isBatteryOptimizationIgnored(context)
+                delay(1000)
+            }
         }
     }
 
@@ -565,9 +569,11 @@ fun AllDoneCard(permissions: List<PermissionItem>, onFinishSetup: () -> Unit) {
                             )
                         )
                     )
-                    .clickable {
-                        onFinishSetup()
-                    },
+                    .tactileClickable(
+                        pressedScale = 0.96f,
+                        haptic = HapticKind.CONFIRM,
+                        onClick = onFinishSetup
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

@@ -106,7 +106,7 @@ struct LandingScreen: View {
                                 )
                                 .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 6)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileButtonStyle(pressedScale: 0.96, hoverScale: 1.02))
                         .offset(y: 170)
 
 
@@ -118,7 +118,7 @@ struct LandingScreen: View {
                                     .fontWeight(.medium)
                                     .foregroundColor(Color(red: 0.216, green: 0.341, blue: 0.620))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileButtonStyle(pressedScale: 0.95, hoverOpacity: 0.75))
 
                             Button(action: {
                             }) {
@@ -127,7 +127,7 @@ struct LandingScreen: View {
                                     .fontWeight(.medium)
                                     .foregroundColor(Color(red: 0.216, green: 0.341, blue: 0.620))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TactileButtonStyle(pressedScale: 0.95, hoverOpacity: 0.75))
                         }
                         .offset(y: 255)
                     }

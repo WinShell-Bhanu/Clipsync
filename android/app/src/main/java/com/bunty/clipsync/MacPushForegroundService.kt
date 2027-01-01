@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -29,10 +30,27 @@ class MacPushForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, buildNotification())
+            }
+        } catch (e: SecurityException) {
+            Log.e(TAG, "Cannot start connectedDevice foreground service", e)
+            stopSelf()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!shouldRun(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startMonitorIfNeeded()
         return START_STICKY
     }
@@ -102,7 +120,6 @@ class MacPushForegroundService : Service() {
                 androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH) == android.content.pm.PackageManager.PERMISSION_GRANTED
             }
             return DeviceManager.isPaired(context) &&
-                DeviceManager.isSyncFromMacEnabled(context) &&
                 !DeviceManager.getMacBleAddress(context).isNullOrEmpty() &&
                 hasBluetooth
         }
@@ -112,10 +129,16 @@ class MacPushForegroundService : Service() {
 
             val appContext = context.applicationContext
             val intent = Intent(appContext, MacPushForegroundService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                appContext.startForegroundService(intent)
-            } else {
-                appContext.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appContext.startForegroundService(intent)
+                } else {
+                    appContext.startService(intent)
+                }
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "Foreground service start not allowed from current state: ${e.message}")
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Foreground service start denied: ${e.message}")
             }
         }
     }

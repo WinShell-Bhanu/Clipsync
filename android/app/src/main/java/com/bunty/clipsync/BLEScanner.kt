@@ -50,10 +50,13 @@ object BLEScanner {
 
     private var scanCallback: ScanCallback? = null
     private var bleScanner: android.bluetooth.le.BluetoothLeScanner? = null
+    private val lookupLock = Any()
+    private val activeLookupCleanups = mutableListOf<() -> Unit>()
 
     /** Start scanning for the ClipSync service UUID. Call only after BLE permissions are granted. */
     fun startScan(context: Context) {
-        val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val appContext = context.applicationContext
+        val bluetoothManager = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val adapter = bluetoothManager?.adapter
 
         if (adapter == null || !adapter.isEnabled) {
@@ -79,7 +82,7 @@ object BLEScanner {
             .build()
 
         val callback = object : ScanCallback() {
-            val pendingDevices = mutableSetOf<String>()
+            val pendingDevices = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 // If scanning was cancelled/failed, ignore results
@@ -89,13 +92,11 @@ object BLEScanner {
                 val currentDevices = (_state.value as? ScanState.Found)?.devices ?: emptyList()
                 
                 // Ignore if we already resolved this MAC or are currently resolving it
-                if (currentDevices.any { it.address == mac } || pendingDevices.contains(mac)) {
+                if (currentDevices.any { it.address == mac } || !pendingDevices.add(mac)) {
                     return
                 }
-
-                pendingDevices.add(mac)
                 
-                fetchNameOverGatt(context, mac) { fetchedName ->
+                fetchNameOverGatt(appContext, mac) { fetchedName ->
                     if (_state.value is ScanState.Idle || _state.value is ScanState.Failed) return@fetchNameOverGatt
 
                     val finalName = fetchedName ?: "ClipSync Mac"
@@ -109,6 +110,9 @@ object BLEScanner {
                     if (updatedDevices.none { it.name == finalName || it.address == mac }) {
                         _state.value = ScanState.Found(updatedDevices + device)
                     }
+                    // Stop active LE scan once a ClipSync Mac is resolved so scanning
+                    // does not contend with GATT/MTU negotiation on Android BT stacks.
+                    stopScan()
                 }
             }
             
@@ -119,40 +123,63 @@ object BLEScanner {
                 if (device == null) return onResult(null)
 
                 var gatt: BluetoothGatt? = null
+                val finished = java.util.concurrent.atomic.AtomicBoolean(false)
                 val timeoutHandler = android.os.Handler(android.os.Looper.getMainLooper())
-                val timeoutRunnable = Runnable {
-                    try { gatt?.disconnect(); gatt?.close() } catch (e: Exception) {}
-                    onResult(null)
+                lateinit var cleanupRef: () -> Unit
+                fun deliver(name: String?) {
+                    if (!finished.compareAndSet(false, true)) return
+                    synchronized(lookupLock) { activeLookupCleanups.remove(cleanupRef) }
+                    timeoutHandler.removeCallbacksAndMessages(null)
+                    try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
+                    timeoutHandler.post { onResult(name) }
                 }
+                cleanupRef = {
+                    if (finished.compareAndSet(false, true)) {
+                        timeoutHandler.removeCallbacksAndMessages(null)
+                        try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
+                    }
+                }
+                synchronized(lookupLock) { activeLookupCleanups.add(cleanupRef) }
+                val timeoutRunnable = Runnable { deliver(null) }
                 timeoutHandler.postDelayed(timeoutRunnable, 3000)
 
                 val cb = object : BluetoothGattCallback() {
                     override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-                        if (newState == BluetoothProfile.STATE_CONNECTED) g.discoverServices()
-                        else if (newState == BluetoothProfile.STATE_DISCONNECTED) g.close()
-                    }
-                    override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-                        val char = g.getService(SERVICE_UUID)?.getCharacteristic(java.util.UUID.fromString("C11C5AC1-0001-1000-8000-00805F9B34FB"))
-                        if (char != null) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) g.readCharacteristic(char)
-                            else @Suppress("DEPRECATION") g.readCharacteristic(char)
-                        } else {
-                            g.disconnect(); g.close()
+                        if (newState == BluetoothProfile.STATE_CONNECTED) {
+                            g.discoverServices()
+                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                            deliver(null)
                         }
                     }
-                    private fun handleRes(g: BluetoothGatt, value: String?) {
-                        timeoutHandler.removeCallbacks(timeoutRunnable)
-                        g.disconnect(); g.close()
-                        val name = try { org.json.JSONObject(value ?: "").optString("name", "ClipSync Mac") } catch (e: Exception) { value }
-                        android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(name) }
+                    override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            deliver(null)
+                            return
+                        }
+                        val char = g.getService(SERVICE_UUID)?.getCharacteristic(java.util.UUID.fromString("C11C5AC1-0001-1000-8000-00805F9B34FB"))
+                        if (char != null) {
+                            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                g.readCharacteristic(char)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                g.readCharacteristic(char)
+                            }
+                            if (!started) deliver(null)
+                        } else {
+                            deliver(null)
+                        }
+                    }
+                    private fun handleRes(value: String?) {
+                        val name = try { org.json.JSONObject(value ?: "").optString("name", "ClipSync Mac") } catch (_: Exception) { value }
+                        deliver(name)
                     }
                     @Deprecated("Deprecated in Java")
                     override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
                         @Suppress("DEPRECATION")
-                        handleRes(g, if (status == BluetoothGatt.GATT_SUCCESS) c.value?.toString(Charsets.UTF_8) else null)
+                        handleRes(if (status == BluetoothGatt.GATT_SUCCESS) c.value?.toString(Charsets.UTF_8) else null)
                     }
                     override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, v: ByteArray, status: Int) {
-                        handleRes(g, if (status == BluetoothGatt.GATT_SUCCESS) v.toString(Charsets.UTF_8) else null)
+                        handleRes(if (status == BluetoothGatt.GATT_SUCCESS) v.toString(Charsets.UTF_8) else null)
                     }
                 }
                 
@@ -178,12 +205,18 @@ object BLEScanner {
 
     /** Stop an active scan. Does not change state if a device was already found. */
     fun stopScan() {
-        val cb = scanCallback ?: return
+        val cb = scanCallback
         scanCallback = null
-        try {
-            bleScanner?.stopScan(cb)
-        } catch (_: Exception) { /* ignore — BT may have been turned off */ }
+        if (cb != null) {
+            try {
+                bleScanner?.stopScan(cb)
+            } catch (_: Exception) { /* ignore — BT may have been turned off */ }
+        }
         bleScanner = null
+        val cleanups = synchronized(lookupLock) {
+            activeLookupCleanups.toList().also { activeLookupCleanups.clear() }
+        }
+        cleanups.forEach { it() }
     }
 
     /** Reset back to Idle so a new scan can be started. */

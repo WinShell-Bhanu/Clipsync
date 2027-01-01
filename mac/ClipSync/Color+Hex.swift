@@ -1,19 +1,6 @@
-
-
-
 import SwiftUI
 
-
-// Purpose: Extension that adds focused behavior to an existing type.
-// Responsibilities: Encapsulates color behavior for this feature area.
-// Usage: Start here to understand how this file contributes to app-level flow.
 extension Color {
-
-
-    // Purpose: Initializes the type with required runtime state.
-    // Parameters: hex.
-    // Returns: New initialized instance.
-    // Notes: Keep initialization lightweight and defer heavy work when possible.
     init(hex: String) {
         let hex = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         var int: UInt64 = 0

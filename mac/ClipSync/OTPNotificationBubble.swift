@@ -11,11 +11,15 @@ import Shimmer
 
 struct OTPNotificationBubble: View {
     let otpCode: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var opacity: Double = 0
-    @State private var scale: CGFloat = 0.8
-    @State private var offset: CGFloat = 10
+    @State private var scale: CGFloat = 0.92
+    @State private var offset: CGFloat = 8
     @State private var isHovering: Bool = false
     @State private var isShimmerActive: Bool = true
+    @State private var appeared: Bool = false
+    @State private var shimmerStopWork: DispatchWorkItem?
+    @State private var dismissAnimWork: DispatchWorkItem?
 
     private let animationId = UUID()
 
@@ -26,20 +30,23 @@ struct OTPNotificationBubble: View {
                 .scaledToFit()
                 .foregroundColor(.green)
                 .frame(width: 40, height: 40)
+                .symbolEffect(.bounce, value: appeared)
 
             Text(isHovering ? otpCode : String(repeating: "*", count: otpCode.count))
                 .font(.system(size: 20, weight: .bold, design: .rounded))
+                .monospacedDigit()
                 .foregroundColor(.primary)
+                .contentTransition(.opacity)
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Color.blue.opacity(0.2), lineWidth: 1)
+                        .strokeBorder(Color.blue.opacity(isHovering ? 0.45 : 0.2), lineWidth: 1)
                 )
                 .onHover { hovering in
-                    withAnimation(.spring(response: 0.3, dampingFraction: 1.0)) {
+                    withAnimation(ClipSyncMotion.preferred(ClipSyncMotion.snappy, reduceMotion: reduceMotion)) {
                         isHovering = hovering
                     }
                 }
@@ -48,7 +55,7 @@ struct OTPNotificationBubble: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(.white.opacity(0.9))
                 .shimmering(
-                    active: isShimmerActive,
+                    active: isShimmerActive && !reduceMotion,
                     animation: .linear(duration: 3.5).delay(0).repeatForever(autoreverses: false)
                 )
         }
@@ -60,26 +67,37 @@ struct OTPNotificationBubble: View {
         )
         .shadow(color: Color.black.opacity(0.15), radius: 20, x: 0, y: 10)
         .opacity(opacity)
-        .scaleEffect(scale)
-        .offset(y: offset)
+        .scaleEffect(reduceMotion ? 1.0 : scale)
+        .offset(y: reduceMotion ? 0 : offset)
         .onAppear {
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+            appeared = true
+            withAnimation(ClipSyncMotion.preferred(.spring(response: 0.36, dampingFraction: 0.82), reduceMotion: reduceMotion)) {
                 opacity = 1
                 scale = 1
                 offset = 0
             }
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) {
+            let shimmerWork = DispatchWorkItem {
                 isShimmerActive = false
             }
+            shimmerStopWork = shimmerWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: shimmerWork)
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
-                withAnimation(.spring(response: 0.4, dampingFraction: 1.0)) {
+            let dismissWork = DispatchWorkItem {
+                withAnimation(ClipSyncMotion.preferred(ClipSyncMotion.fastExit, reduceMotion: reduceMotion)) {
                     opacity = 0
-                    scale = 0.9
-                    offset = -10
+                    scale = 0.94
+                    offset = -8
                 }
             }
+            dismissAnimWork = dismissWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: dismissWork)
+        }
+        .onDisappear {
+            shimmerStopWork?.cancel()
+            shimmerStopWork = nil
+            dismissAnimWork?.cancel()
+            dismissAnimWork = nil
         }
     }
 }
@@ -136,8 +154,8 @@ class OTPBubbleWindow: NSWindow {
     }
 
 
-    private func cleanup() {
-        DispatchQueue.main.async { [weak self] in
+    func cleanup() {
+        let performClose = { [weak self] in
             guard let self = self else { return }
 
             self.autoCloseTimer?.invalidate()
@@ -145,6 +163,11 @@ class OTPBubbleWindow: NSWindow {
             self.contentView = nil
             self.orderOut(nil)
             self.close()
+        }
+        if Thread.isMainThread {
+            performClose()
+        } else {
+            DispatchQueue.main.async(execute: performClose)
         }
     }
 

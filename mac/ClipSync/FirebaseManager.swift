@@ -7,6 +7,7 @@
 // correct Firebase project via RegionConfig.
 
 import Foundation
+import FirebaseAuth
 import FirebaseCore
 import FirebaseFirestore
 
@@ -35,7 +36,18 @@ class FirebaseManager {
         settings.cacheSettings = MemoryCacheSettings()
         db.settings = settings
 
+        ensureAnonymousAuth()
         testNetworkConnection()
+    }
+
+    /// Ensures the active FirebaseApp is signed in anonymously so Firestore rules can
+    /// require `request.auth != null`. Strictly a no-op in Full Offline Mode.
+    func ensureAnonymousAuth() {
+        guard !MacSettingsStore.isFullOfflineModeEnabled else { return }
+        guard FirebaseApp.app() != nil else { return }
+        let auth = Auth.auth()
+        guard auth.currentUser == nil else { return }
+        auth.signInAnonymously { _, _ in }
     }
 
 
@@ -51,7 +63,7 @@ class FirebaseManager {
     }
 
     var isAuthenticated: Bool {
-        return true
+        return Auth.auth().currentUser != nil
     }
 
 

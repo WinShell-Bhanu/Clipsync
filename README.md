@@ -9,21 +9,21 @@
 <br/>
 
 <h3 align="center">
-  ClipSync is the ultimate way to sync your clipboard and transfer files between Android and Mac—instantly and securely. Copy on your Mac, paste on your Android, and transfer full files at blazing-fast speeds. Simple, seamless, and effortless.
+  ClipSync is the seamless way to sync your clipboard, OTPs, and files between Android and Mac—instantly, reliably, and end-to-end encrypted. Copy on one device, paste on the other, drag files onto the floating Sharing Shelf, and transfer gigabytes over Wi-Fi or encrypted cloud fallback without breaking a sweat.
 </h3>
 
 <br/>
 
 <p align="center">
-  <a href="https://github.com/WinShell-Bhanu/Clipsync/releases/CLip"><img src="assets/download(macos).svg" alt="Download for macOS" height="58"/></a>
+  <a href="https://github.com/WinShell-Bhanu/Clipsync/releases/latest"><img src="assets/download(macos).svg" alt="Download for macOS" height="58"/></a>
   &nbsp;&nbsp;
   <a href="https://github.com/WinShell-Bhanu/ClipSync/releases/latest"><img src="assets/download(android).svg" alt="Download for Android" height="58"/></a>
   &nbsp;&nbsp;
-  <a href=""><img src="assets/orion-badge.png" alt="Download for Android" height="58"/></a>
+  <a href=""><img src="assets/orion-badge.png" alt="Download on Orion" height="58"/></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/WinShell-Bhanu/CLipSync/releases/latest"><img src="https://img.shields.io/github/v/release/WinShell-Bhanu/ClipSync?style=for-the-badge&labelColor=1c1c1e&color=0A84FF&logo=github&logoColor=white" alt="Latest Release"/></a>
+  <a href="https://github.com/WinShell-Bhanu/ClipSync/releases/latest"><img src="https://img.shields.io/github/v/release/WinShell-Bhanu/ClipSync?style=for-the-badge&labelColor=1c1c1e&color=0A84FF&logo=github&logoColor=white" alt="Latest Release"/></a>
   &nbsp;
   <a href="https://github.com/WinShell-Bhanu/ClipSync/releases"><img src="https://img.shields.io/github/downloads/WinShell-Bhanu/ClipSync/total?style=for-the-badge&labelColor=1c1c1e&color=3a3a3c" alt="Downloads"/></a>
   &nbsp;
@@ -34,75 +34,116 @@
   <a href="https://github.com/WinShell-Bhanu/Clipsync/stargazers"><img src="https://img.shields.io/github/stars/WinShell-Bhanu/Clipsync?style=for-the-badge&label=Stars&labelColor=1c1c1e&color=1c1c1e&logo=github&logoColor=white" alt="Stars"/></a>
 </p>
 
-<br/><br/><br/>
+<br/><br/>
 
 <h1 align="center">Screenshots</h1>
 
+<!-- TODO: Replace / add updated v3.5.0 screenshots below -->
 <p align="center">
   <img src="assets/landingscreen.png" width="242" alt="Landing Screen"/>
   &nbsp;&nbsp;&nbsp;
-  <img src="assets/blescreen.png" width="242" alt="Home Screen"/>
+  <img src="assets/blescreen.png" width="242" alt="BLE Pairing Screen"/>
   &nbsp;&nbsp;&nbsp;
-  <img src="assets/homescreen.png" width="242" alt="BLE Screen"/>
-  &nbsp;&nbsp;&nbsp;
-  <img src="assets/mac.png" width="500" alt="BLE Screen"/>
+  <img src="assets/homescreen.png" width="242" alt="Android Home Screen"/>
 </p>
 
+<p align="center">
+  <img src="assets/mac.png" width="540" alt="macOS Home Screen"/>
+</p>
+
+<!-- TODO: Add new v3.5.0 screenshots (Android Settings, macOS Floating Sharing Shelf, Cloud Fallback Prompt)
+<p align="center">
+  <img src="assets/android-settings.png" width="242" alt="Android Settings"/>
+  &nbsp;&nbsp;&nbsp;
+  <img src="assets/mac-sharing-shelf.png" width="540" alt="macOS Floating Sharing Shelf"/>
+</p>
+-->
+
+---
 
 ## Features
 
--  **Instant Sync** — Your clipboard is synchronized across Android and Mac the moment you hit copy. No matter if it's text, links, or images, it's instantly available on your other device without any manual intervention.
+- **Instant Clipboard & Image Sync** — Copy text, links, or images on Android or Mac and paste immediately on the other device. Built with echo-loop prevention and improved Android clipboard detection that avoids stealing focus while you type.
   ```bash
-   Tap Copy on Android -----> Just press Cmd+V on Mac
-   ```
+  Tap Copy on Android -----> Just press Cmd+V on Mac
+  ```
 
--  **Fast File Transfer** — Send files of any size quickly and securely between your devices. Whether it's a quick document or gigabytes of media, ClipSync handles it with unmatched reliability.
-  
+- **Floating Sharing Shelf (macOS)** — Drag files or entire folders to the edge of your Mac screen to drop them onto ClipSync's floating Sharing Shelf and send them directly to Android. Supports multi-file queues, folder archiving, and pinning the shelf while you gather files.
+  <!-- TODO: Add screenshot of macOS Floating Sharing Shelf -->
+  <!--
   <p align="center">
-  <img src="assets/file%20transfer.png" alt="File-Transfer"/>
-</p>
+    <img src="assets/sharing-shelf.png" width="540" alt="macOS Floating Sharing Shelf"/>
+  </p>
+  -->
 
--  **Ultra-Fast Transfer Mode** — Experience blazing-fast transfer speeds that match or even beat AirDrop. We utilize optimized network protocols to ensure you never have to wait for large file transfers again.The only downside is that , its works by removing the encryption of the transfer so its highly recommended to use on Private or Home Networks.
+- **Fast Multi-File & Folder Transfers** — Send single files, batches, or nested folders of any size with live speed/progress, per-item and queue-wide **Pause / Resume / Cancel**, and custom Android destination folder selection (via Storage Access Framework).
   <p align="center">
-  <img src="assets/uft.png" alt="Ultra-Fast Transfer"/>
-</p>
+    <img src="assets/file%20transfer.png" alt="File Transfer"/>
+  </p>
 
--  **Cloud & Local Modes** — Choose between cloud sync for anywhere access or local network mode for maximum speed. Local mode ensures your data never leaves your home network, giving you absolute privacy and peace of mind.
-    <p align="center">
-    <img src="assets/syncmodemac.png" width=300 alt="Ultra-Fast Transfer"/>
-</p>
+- **Mid-Transfer Disconnect Recovery & Encrypted Cloud Fallback** — If Wi-Fi drops mid-transfer or you step away from your local network, ClipSync checkpoints your exact byte offset. Resume seamlessly over Wi-Fi when reconnected, or continue over the Internet using end-to-end encrypted, pipelined 4 MiB **Cloudflare R2** streaming.
+  <!-- TODO: Add screenshot of Cloud Fallback ("Continue using Internet?") & Queue Recovery -->
+  <!--
+  <p align="center">
+    <img src="assets/cloud-fallback.png" width="500" alt="Encrypted Cloud Fallback"/>
+  </p>
+  -->
 
--  **OTP Syncs** — Securely and instantly sync One-Time Passwords (OTPs) directly between your devices. You'll never have to manually retype a verification code from your phone to your Mac again.
-   <p align="center">
-   <img src="assets/otp.png" width=200 alt="OTP Syncs"/>
-</p>
+- **Ultra-Fast Transfer Mode** — Zero-copy LAN streaming for multi-gigabyte files at speeds that rival or beat AirDrop, protected by pairing-key HMAC header authentication. Because payload encryption is bypassed for maximum throughput, Ultra-Fast mode is recommended on trusted/private home networks.
+  <p align="center">
+    <img src="assets/uft.png" alt="Ultra-Fast Transfer"/>
+  </p>
 
--  **Frictionless** — Designed to be completely seamless and stay out of your way. Just copy on one device and paste on the other, just like it's the exact same machine.
+- **Hybrid (Cloud + Local) & Local-Only Modes** — Use **Hybrid Mode** for anywhere-access clipboard & cloud fallback, or **Local-Only Mode** so your data never leaves your local Wi-Fi network.
+  <p align="center">
+    <img src="assets/syncmodemac.png" width="300" alt="Sync Modes"/>
+  </p>
+
+- **SMS & Email OTP Sync** — Automatically detects One-Time Passwords on Android and displays a sleek floating OTP bubble on your Mac with instant copy—no more typing 6-digit codes by hand.
+  <p align="center">
+    <img src="assets/otp.png" width="200" alt="OTP Syncs"/>
+  </p>
+
+- **Privacy & Security First** —
+  - **Verified BLE Pairing**: ECDH key exchange with 6-digit SAS code confirmation binding device identity, region, and sync mode into the cryptographic transcript.
+  - **End-to-End Encryption**: AES-256-GCM across clipboard sync, OTPs, files, shared settings, and BLE control messages, with keys stored in macOS Keychain and Android hardware-backed `EncryptedSharedPreferences`.
+  - **Password Manager Protection**: Automatically skips sensitive/concealed clips (`EXTRA_IS_SENSITIVE` on Android 13+, `ConcealedType` / `TransientType` on macOS) so passwords aren't synced or logged in history.
+
+- **Synced Settings & Built-In Diagnostics** — Changes to sync mode, Ultra-Fast transfer, or cloud fallback stay in sync between your Mac and phone, and an in-app **Diagnostic Console** helps verify Bluetooth, Wi-Fi, and TCP reachability in seconds.
+  <!-- TODO: Add screenshot of Settings & Diagnostic Console -->
+  <!--
+  <p align="center">
+    <img src="assets/settings-diagnostics.png" width="540" alt="Synced Settings and Diagnostics"/>
+  </p>
+  -->
+
+---
 
 ## Installation
 
 ### macOS
-Head to the [Releases tab](https://github.com/WinShell-Bhanu/Clipsync/releases/latest) or click the "Download for macOS" button to grab the `ClipSync.vX.X.X.zip` release file.
+Head to the [Releases tab](https://github.com/WinShell-Bhanu/Clipsync/releases/latest) or click **Download for macOS** above to grab the latest `ClipSync.vX.X.X.zip` release.
 
 **Installation steps:**
-1. Unzip the downloaded folder.
-2. Inside the folder, double-click on `Install ClipSync.command`.
-3. If macOS blocks the script with an "unidentified developer" warning, open **System Settings** ➔ **Privacy and Security**, scroll down, and click **"Open anyway"**.
-4. The script will securely install ClipSync into your Applications folder and retain your pairing data.
+1. Unzip the downloaded archive.
+2. Drag `ClipSync.app` into your **Applications** folder (or run the included installer if provided).
+3. On first launch, if macOS displays an "unidentified developer" prompt, open **System Settings** ➔ **Privacy & Security**, scroll down, and click **"Open Anyway"**.
+4. Grant **Bluetooth**, **Local Network**, and **Notifications** permissions when prompted.
 
-To enable the ClipSync share extension ➔ Open **System Settings** ➔ **Privacy & Security** ➔ **Extensions** ➔ **Sharing**, and check the box for ClipSync.
+> [!NOTE]
+> **Upgrading from v3.0.0 to v3.5.0?** Because v3.5.0 upgrades the BLE pairing and control protocol for stronger end-to-end authentication, update **both** macOS and Android to v3.5.0 and re-pair once.
 
 ### Android
-Head to the [Releases tab](https://github.com/WinShell-Bhanu/Clipsync/releases/latest) or click the "Download for Android" button to grab the `app-release.apk` and install it.
+Head to the [Releases tab](https://github.com/WinShell-Bhanu/Clipsync/releases/latest) or click **Download for Android** above to grab `app-release.apk` and install it.
 
 > [!WARNING]
 > **Accessibility Permission Blocked?**
-> Android may block the accessibility permission required by the app. If you try to grant the permission and it's blocked, follow these steps:
-> 1. Close the app (but don't swipe it away from memory).
+> Android may restrict accessibility permissions for sideloaded APKs. If it's blocked:
+> 1. Close the app (don't swipe it away from recents).
 > 2. Long-press the ClipSync app icon and tap **App Info**.
-> 3. Tap the **3 dots** in the top right corner and select **"Allow restricted settings"**.
-> 4. Enter your PIN or use your fingerprint to authenticate.
-> 5. Go back to the ClipSync app, and you will now be able to grant the accessibility permission.
+> 3. Tap the **3 dots** in the top-right corner and select **"Allow restricted settings"**.
+> 4. Authenticate with your PIN or fingerprint.
+> 5. Return to ClipSync and grant the Accessibility permission.
 
 ---
 
@@ -111,30 +152,30 @@ Head to the [Releases tab](https://github.com/WinShell-Bhanu/Clipsync/releases/l
 If you prefer to compile ClipSync from source yourself, follow the instructions below.
 
 ### macOS Build
-1. Clone the repository and navigate to the mac folder:
+1. Clone the repository and open the macOS project:
    ```bash
    git clone https://github.com/WinShell-Bhanu/Clipsync
    cd Clipsync/mac
    ```
-2. Open `Clipsync.xcodeproj` in Xcode.
-3. In the menu bar, go to **Product ➔ Archive** and wait for it to finish compiling.
-4. After a successful build, go to **Window ➔ Organizer**.
-5. Select the archive, click **Distribute App**, select **Custom**, choose **Copy App**, and save it to a local folder.
-6. Drag the newly built `ClipSync` app into your **Applications** folder.
+2. Open `ClipSync.xcodeproj` in Xcode.
+3. In the Xcode scheme selector at the top bar, choose **`ClipSync Self Compiled`**.
+4. In the menu bar, go to **Product ➔ Archive** and wait for it to finish compiling.
+5. Open **Window ➔ Organizer**, select the archive, click **Distribute App ➔ Custom ➔ Copy App**, and export it locally.
+6. Drag `ClipSync.app` into your **Applications** folder.
 
 > [!NOTE]
-> Cloud sync will not work out-of-the-box on local builds as it relies on Firebase servers. To get cloud sync working, you must provide your own `google-services.json` / `GoogleService-Info.plist` from Firebase. **Local sync mode will work normally.**
+> The **`ClipSync Self Compiled`** scheme defaults cleanly to **Local-Only mode** so it works out-of-the-box without Firebase credentials. Cloud sync and cloud file fallback require your own Firebase (`google-services.json` / `GoogleService-Info.plist`) and backend configuration.
 
 ### Android Build
 1. Open the `android` folder from the cloned repository in Android Studio.
-2. In the menu bar, go to **Build ➔ Build Bundle(s) / APK(s) ➔ Build APK(s)** to generate the compiled APK.
-3. Once generated, locate the APK and install it on your device.
+2. Go to **Build ➔ Generate App Bundles or APKs ➔ Generate APKs** (or run `./gradlew :app:assembleDebug`).
+3. Install the generated APK on your device.
 
 ---
 
 ## Contributing
 
-As this project is fully free and the server costs are handled personally, any contributions—whether it's code, bug reports, or simply spreading the word—are massively appreciated! It would be awesome if you could help this repo grow by contributing.
+As this project is completely free and server costs are handled personally, any contributions—code, bug reports, testing, or simply starring and sharing the repo—are hugely appreciated!
 
 <a href="https://github.com/WinShell-Bhanu/ClipSync/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=WinShell-Bhanu/CLipSync" />

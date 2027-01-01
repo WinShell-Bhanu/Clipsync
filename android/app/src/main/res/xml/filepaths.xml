@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- Private app-internal APK staging directory (filesDir/updates) -->
+    <files-path name="updates" path="updates/" />
     <!-- Private app-scoped downloads (getExternalFilesDir) -->
     <external-files-path name="external_files_root" path="." />
     <!-- Public Downloads folder (Environment.DIRECTORY_DOWNLOADS) -->

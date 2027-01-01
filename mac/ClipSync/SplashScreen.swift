@@ -1,21 +1,12 @@
-
-
-
 import SwiftUI
 
-
-// Purpose: UI component that renders state and user interactions.
-// Responsibilities: Encapsulates splash screen behavior for this feature area.
-// Usage: Start here to understand how this file contributes to app-level flow.
 struct SplashScreen: View {
+    var onGetStarted: (() -> Void)? = nil
     private let frameSize: CGFloat = 590
 
     @State private var progress: CGFloat = 0.0
     @State private var showLanding = false
-    @State private var startOscillation = false
-
-    #if DEBUG
-    #endif
+    @State private var revealTask: Task<Void, Never>? = nil
 
     var body: some View {
         ZStack {
@@ -33,46 +24,39 @@ struct SplashScreen: View {
 
 
             if showLanding {
-                LandingScreenAnimatedContent()
+                LandingScreenAnimatedContent(onGetStarted: onGetStarted)
                     .transition(AnyTransition.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
         .frame(width: frameSize, height: frameSize)
         .onAppear {
-
-
             withAnimation(.easeInOut(duration: 1.8)) {
                 progress = 1.0
             }
 
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                startOscillation = true
-            }
-
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            revealTask?.cancel()
+            revealTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                guard !Task.isCancelled else { return }
                 withAnimation(.easeInOut(duration: 0.6)) {
                     showLanding = true
                 }
             }
         }
+        .onDisappear {
+            revealTask?.cancel()
+            revealTask = nil
+        }
     }
 }
 
 
-// Purpose: Struct that models landing screen animated content behavior in this module.
-// Responsibilities: Encapsulates landing screen animated content behavior for this feature area.
-// Usage: Start here to understand how this file contributes to app-level flow.
 struct LandingScreenAnimatedContent: View {
+    var onGetStarted: (() -> Void)? = nil
     @State private var showTitle = false
     @State private var showLogo = false
     @State private var showButton = false
     @State private var showFooter = false
-    @State private var navigateToQR = false
-
-    #if DEBUG
-    #endif
 
     var body: some View {
         ZStack {
@@ -117,7 +101,7 @@ struct LandingScreenAnimatedContent: View {
 
 
             if showButton {
-                Button(action: { navigateToQR = true }) {
+                Button(action: { onGetStarted?() }) {
                     Text("Get Started")
                         .font(.custom("SF Pro Display", size: 20))
                         .fontWeight(.medium)
@@ -147,7 +131,7 @@ struct LandingScreenAnimatedContent: View {
                                 .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 6)
                         )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileButtonStyle(pressedScale: 0.96, hoverScale: 1.02))
                 .offset(y: 150)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -161,7 +145,7 @@ struct LandingScreenAnimatedContent: View {
                             .fontWeight(.medium)
                             .foregroundColor(Color(red: 0.216, green: 0.341, blue: 0.620))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileButtonStyle(pressedScale: 0.95, hoverOpacity: 0.75))
 
                     Button(action: {  }) {
                         Text("About")
@@ -169,17 +153,13 @@ struct LandingScreenAnimatedContent: View {
                             .fontWeight(.medium)
                             .foregroundColor(Color(red: 0.216, green: 0.341, blue: 0.620))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileButtonStyle(pressedScale: 0.95, hoverOpacity: 0.75))
                 }
                 .offset(y: 245)
                 .transition(.opacity)
             }
         }
         .frame(width: 590, height: 590)
-
-        .navigationDestination(isPresented: $navigateToQR) {
-            QRGenScreen()
-        }
         .onAppear {
             withAnimation(.easeOut(duration: 0.5).delay(0.1)) { showTitle = true }
             withAnimation(.spring(response: 0.6, dampingFraction: 0.75).delay(0.25)) { showLogo = true }

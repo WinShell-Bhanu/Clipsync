@@ -10,9 +10,6 @@ struct ContentView: View {
     @ObservedObject private var pairingManager = PairingManager.shared
     @State private var showSplash = !PairingManager.shared.isPaired
 
-    #if DEBUG
-    #endif
-
     var body: some View {
         ZStack {
             // Only switch to the home dashboard once BOTH pairing AND onboarding
@@ -28,14 +25,18 @@ struct ContentView: View {
             }
 
             if showSplash {
-                SplashScreen()
+                SplashScreen(onGetStarted: {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 1.0)) {
+                        showSplash = false
+                    }
+                })
                     .transition(.opacity)
                     .zIndex(1)
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
-                            withAnimation(.spring(response: 0.4, dampingFraction: 1.0)) {
-                                showSplash = false
-                            }
+                    .task {
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.spring(response: 0.4, dampingFraction: 1.0)) {
+                            showSplash = false
                         }
                     }
             }

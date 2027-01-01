@@ -48,6 +48,7 @@ class FCMTokenManager {
                 .setData(tokenData, merge: true)
             
         } catch {
+            print("⚠️ [FCMTokenManager] Failed to store FCM token: \(error.localizedDescription)")
         }
     }
     
@@ -68,6 +69,7 @@ class FCMTokenManager {
                 .delete()
             
         } catch {
+            print("⚠️ [FCMTokenManager] Failed to delete FCM token: \(error.localizedDescription)")
         }
     }
 }

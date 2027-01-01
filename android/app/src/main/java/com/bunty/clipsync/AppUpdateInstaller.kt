@@ -49,36 +49,141 @@ object AppUpdateInstaller {
     private val _downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
     val downloadState: StateFlow<DownloadState> = _downloadState.asStateFlow()
 
+    @Volatile
     private var downloadJob: Job? = null
-    private val client = OkHttpClient()
+    @Volatile
+    private var activeCall: Call? = null
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+        .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(10, java.util.concurrent.TimeUnit.MINUTES)
+        .build()
+
+    private fun sanitizeVersionForFilename(version: String): String {
+        val cleaned = version.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return cleaned.ifBlank { "latest" }.take(64)
+    }
+
+    private fun updatesDir(context: Context): File {
+        return File(context.applicationContext.filesDir, "updates").apply {
+            if (!exists()) mkdirs()
+        }
+    }
+
+    private fun isTrustedDownloadUrl(context: Context, url: String): Boolean {
+        val parsedUri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return false
+        if (!parsedUri.scheme.equals("https", ignoreCase = true) || parsedUri.host.isNullOrBlank()) {
+            return false
+        }
+        return UrlAllowlistManager.isUrlTrusted(context, url)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getPackageSigningCertSha256(context: Context, apkFile: File?, packageName: String?): Set<String> {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            android.content.pm.PackageManager.GET_SIGNATURES
+        }
+        val info: android.content.pm.PackageInfo = (if (apkFile != null) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        } else if (packageName != null) {
+            pm.getPackageInfo(packageName, flags)
+        } else {
+            null
+        }) ?: return emptySet()
+
+        val certs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            info.signatures
+        } ?: return emptySet()
+
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return certs.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    private fun verifyDownloadedApk(context: Context, apkFile: File): Boolean {
+        return try {
+            val archiveInfo = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                ?: return false
+            if (archiveInfo.packageName != context.packageName) {
+                Log.e(TAG, "APK package name mismatch: ${archiveInfo.packageName} != ${context.packageName}")
+                return false
+            }
+            val installedCerts = getPackageSigningCertSha256(context, apkFile = null, packageName = context.packageName)
+            val candidateCerts = getPackageSigningCertSha256(context, apkFile = apkFile, packageName = null)
+            if (installedCerts.isEmpty() || candidateCerts.isEmpty()) {
+                Log.e(TAG, "Unable to read signing certificates for APK verification")
+                return false
+            }
+            val matches = installedCerts.intersect(candidateCerts).isNotEmpty()
+            if (!matches) {
+                Log.e(TAG, "APK signing certificate does not match installed app")
+            }
+            matches
+        } catch (e: Exception) {
+            Log.e(TAG, "APK verification failed", e)
+            false
+        }
+    }
 
     fun downloadAndInstall(context: Context, url: String, version: String, scope: CoroutineScope) {
+        if (downloadJob?.isActive == true) {
+            Log.w(TAG, "Download already in progress — ignoring duplicate request")
+            return
+        }
+        val appContext = context.applicationContext
+        if (!isTrustedDownloadUrl(appContext, url)) {
+            _downloadState.value = DownloadState.Failed("Refusing untrusted or insecure update URL.")
+            return
+        }
+        val safeVersion = sanitizeVersionForFilename(version)
+
         downloadJob = scope.launch(Dispatchers.IO) {
-            val apkFile = File(context.getExternalFilesDir(null), "update_$version.apk")
+            val apkFile = File(updatesDir(appContext), "update_$safeVersion.apk")
             try {
-                val request = Request.Builder().url(url).build()
-                val response = client.newCall(request).execute()
-                if (!response.isSuccessful) throw Exception("HTTP Error: ${response.code}")
-                val body = response.body ?: throw Exception("Empty response")
-                val totalBytes = body.contentLength().coerceAtLeast(1L)
-                body.byteStream().use { input ->
-                    FileOutputStream(apkFile).use { output ->
-                        val buffer = ByteArray(8 * 1024)
-                        var downloadedBytes = 0L
-                        var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
-                            downloadedBytes += read
-                            val progress = downloadedBytes.toFloat() / totalBytes.toFloat()
-                            _downloadState.value = DownloadState.Downloading(
-                                downloadedMb = downloadedBytes / 1_048_576f,
-                                totalMb = totalBytes / 1_048_576f,
-                                progress = progress.coerceIn(0f, 1f)
-                            )
+                val request = Request.Builder().url(url.trim()).build()
+                val call = client.newCall(request)
+                activeCall = call
+                call.execute().use { response ->
+                    if (!response.isSuccessful) throw Exception("HTTP Error: ${response.code}")
+                    val body = response.body ?: throw Exception("Empty response")
+                    val totalBytes = body.contentLength().coerceAtLeast(1L)
+                    body.byteStream().use { input ->
+                        FileOutputStream(apkFile).use { output ->
+                            val buffer = ByteArray(8 * 1024)
+                            var downloadedBytes = 0L
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1) {
+                                currentCoroutineContext().ensureActive()
+                                output.write(buffer, 0, read)
+                                downloadedBytes += read
+                                val progress = downloadedBytes.toFloat() / totalBytes.toFloat()
+                                _downloadState.value = DownloadState.Downloading(
+                                    downloadedMb = downloadedBytes / 1_048_576f,
+                                    totalMb = totalBytes / 1_048_576f,
+                                    progress = progress.coerceIn(0f, 1f)
+                                )
+                            }
                         }
                     }
                 }
-                saveReadyApk(context, version, apkFile.absolutePath)
+                if (!verifyDownloadedApk(appContext, apkFile)) {
+                    if (apkFile.exists()) apkFile.delete()
+                    _downloadState.value = DownloadState.Failed("Update signature verification failed.")
+                    return@launch
+                }
+                saveReadyApk(appContext, version, apkFile.absolutePath)
                 _downloadState.value = DownloadState.ReadyToInstall
             } catch (e: CancellationException) {
                 _downloadState.value = DownloadState.Idle
@@ -86,12 +191,17 @@ object AppUpdateInstaller {
             } catch (e: Exception) {
                 _downloadState.value = DownloadState.Failed(e.message ?: "Download failed")
                 if (apkFile.exists()) apkFile.delete()
+            } finally {
+                activeCall = null
             }
         }
     }
 
     fun cancelDownload() {
+        activeCall?.cancel()
         downloadJob?.cancel()
+        downloadJob = null
+        activeCall = null
         _downloadState.value = DownloadState.Idle
     }
 
@@ -155,6 +265,12 @@ object AppUpdateInstaller {
     }
 
     private fun launchInstaller(context: Context, apkFile: File) {
+        if (!verifyDownloadedApk(context, apkFile)) {
+            Log.e(TAG, "Refusing to install unverified APK: ${apkFile.name}")
+            if (apkFile.exists()) apkFile.delete()
+            clearReadyApk(context)
+            return
+        }
         try {
             val authority = "${context.packageName}.fileprovider"
             val uri = FileProvider.getUriForFile(context, authority, apkFile)

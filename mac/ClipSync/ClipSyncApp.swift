@@ -31,8 +31,17 @@ struct ClipSyncApp: App {
 
         UserDefaults.standard.register(defaults: [
             "syncToMac": true,
-            "syncFromMac": true
+            "syncFromMac": true,
+            "sharingShelfEnabled": true
         ])
+
+        #if SELF_COMPILED
+        // Self-compiled builds default to Local-Only mode so users don't need
+        // Firebase credentials (GoogleService-Info.plist) to run or archive locally.
+        if UserDefaults.standard.string(forKey: "sync_mode") == nil {
+            UserDefaults.standard.set("local", forKey: "sync_mode")
+        }
+        #endif
 
         let isLocalOnlyMode = UserDefaults.standard.string(forKey: "sync_mode") == "local"
         if !isLocalOnlyMode {
@@ -72,6 +81,18 @@ struct ClipSyncApp: App {
         .windowToolbarStyle(.unified)
         .windowResizability(.contentSize)
         .defaultSize(width: 590, height: 590)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    NotificationCenter.default.post(name: .openSettingsTab, object: nil)
+                    if let win = NSApp.windows.first(where: { $0.identifier?.rawValue == "mainWindow" }) {
+                        win.makeKeyAndOrderFront(nil)
+                    }
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+        }
     }
 }
 
@@ -125,19 +146,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, MessagingDelegate, UNUserNot
     /// Boots FCM, notification permissions, builds the popover, and starts
     /// observing pairing state to show/hide the menu bar icon.
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Process any files shared while the app was closed,
-        // then observe for new shares arriving while running.
-        processPendingBookmarks()
-        setupShareExtensionListener()
-        
         // Listen for update notifications globally so background checks or pushes can trigger the UI
-        NotificationCenter.default.addObserver(forName: .showUpdateDialog, object: nil, queue: .main) { _ in
-            UpdateWindowController.shared.showWindow()
-        }
+        NotificationCenter.default.publisher(for: .showUpdateDialog)
+            .receive(on: DispatchQueue.main)
+            .sink { _ in
+                UpdateWindowController.shared.showWindow()
+            }
+            .store(in: &cancellables)
         
-        // Automatically check for updates silently in the background
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-            MacUpdateManager.shared.checkForUpdate(manual: false)
+        // Automatically check for updates silently in the background (when enabled in Settings)
+        if MacSettingsStore.autoCheckUpdatesOnLaunchEnabled {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                MacUpdateManager.shared.checkForUpdate(manual: false)
+            }
         }
         
         let isLocalOnlyMode = UserDefaults.standard.string(forKey: "sync_mode") == "local"
@@ -177,13 +198,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, MessagingDelegate, UNUserNot
 
         OTPNotificationManager.shared.delegate = self
 
+        SharingShelfCoordinator.shared.onBeforeSummon = { [weak self] in
+            if self?.popover?.isShown == true {
+                self?.popover?.performClose(nil)
+            }
+        }
 
         PairingManager.shared.$isPaired
+            .combineLatest(PairingManager.shared.$isSetupComplete)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] paired in
+            .sink { [weak self] paired, _ in
                 self?.updateMenuBarState(show: paired)
                 self?.updateDockPolicy()
+                SharingShelfCoordinator.shared.syncMonitoringState()
 
+
+                if paired && !MacSettingsStore.isFullOfflineModeEnabled {
+                    FirebaseManager.shared.ensureAnonymousAuth()
+                    CloudTransferCoordinator.shared.startMonitoringIfPaired()
+                } else {
+                    CloudTransferCoordinator.shared.stopMonitoring()
+                }
 
                 if paired && UserDefaults.standard.string(forKey: "sync_mode") != "local" {
                     OTPNotificationManager.shared.startListening()
@@ -193,91 +228,83 @@ class AppDelegate: NSObject, NSApplicationDelegate, MessagingDelegate, UNUserNot
             }
             .store(in: &cancellables)
             
-        // Observe transfer state to prevent sleep
-        Publishers.CombineLatest(ClipSyncServer.shared.$hasActiveClient, ClipSyncServer.shared.$isSendingFile)
+        // Observe transfer state (local + cloud + pre-transfer processing) to prevent sleep
+        Publishers.CombineLatest4(
+            ClipSyncServer.shared.$hasActiveClient,
+            ClipSyncServer.shared.$isSendingFile,
+            ClipSyncServer.shared.$isCloudTransferActive,
+            ClipSyncServer.shared.$isProcessingFile
+        )
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] hasClient, isSending in
-                if hasClient || isSending {
-                    self?.preventAppSleep()
-                } else {
-                    self?.allowAppSleep()
-                }
+            .sink { [weak self] _, _, _, _ in
+                self?.syncKeepAwakeAssertion()
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .dockPolicyPreferenceChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateDockPolicy()
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .keepAwakePreferenceChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncKeepAwakeAssertion()
             }
             .store(in: &cancellables)
     }
 
-    /// Observes the Darwin notification posted by ClipSyncShare extension.
-    /// UserDefaults.didChangeNotification is in-process only and NEVER fires
-    /// when a separate process (the extension) writes to shared defaults.
-    /// Darwin notifications (CFNotificationCenter) cross process boundaries.
-    private func setupShareExtensionListener() {
-        let center = CFNotificationCenterGetDarwinNotifyCenter()
-        let observer = Unmanaged.passUnretained(self).toOpaque()
-        CFNotificationCenterAddObserver(
-            center,
-            observer,
-            { _, observer, _, _, _ in
-                guard let observer else { return }
-                let delegate = Unmanaged<AppDelegate>.fromOpaque(observer).takeUnretainedValue()
-                DispatchQueue.main.async { delegate.processPendingBookmarks() }
-            },
-            "com.OP.ClipSync.share.pendingFiles" as CFString,
-            nil,
-            .deliverImmediately
-        )
-    }
-
-    /// Resolves any pending bookmark Data objects from the shared App Group
-    /// into security-scoped URLs and kicks off a file send.
-    func processPendingBookmarks() {
-        let urls = SecurityScopedResourceManager.resolveAndConsume()
-        guard !urls.isEmpty else { return }
-
-        ClipSyncServer.shared.sendFiles(urls: urls)
-
-        // Stop security-scoped access once the server has handed off the URLs.
-        // ClipSyncServer reads the file synchronously during sendFiles setup,
-        // so we can release access after a short delay.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
-            SecurityScopedResourceManager.stopAccessing(urls)
-        }
-
-        // Show popover so user sees transfer progress
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if !(self.popover?.isShown ?? false), let button = self.statusItem?.button {
-                self.popover?.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-                NSApp.activate(ignoringOtherApps: true)
-            }
+    private func syncKeepAwakeAssertion() {
+        let transferActive = ClipSyncServer.shared.hasActiveClient
+            || ClipSyncServer.shared.isSendingFile
+            || ClipSyncServer.shared.isCloudTransferActive
+            || ClipSyncServer.shared.isProcessingFile
+        if transferActive && MacSettingsStore.keepAwakeDuringTransfersEnabled {
+            preventAppSleep()
+        } else {
+            allowAppSleep()
         }
     }
-
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let monitor = globalEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalEventMonitor = nil
+        }
+        allowAppSleep()
+        MacSettingsStore.shared.onAppWillTerminate()
         OTPNotificationManager.shared.stopListening()
+        SharingShelfCoordinator.shared.shutdown()
     }
 
     // MARK: - Dock & Menu Bar
 
-    /// Hides the Dock icon when paired (app lives in menu bar only) and shows it
-    /// when unpaired so the user can access onboarding.
+    /// Respects user's Dock icon preference when paired; always shows Dock when unpaired (onboarding).
     func updateDockPolicy() {
+        let showDockWhenPaired = UserDefaults.standard.bool(forKey: MacSettingsStore.showDockIconKey)
+        let mainWindow = NSApp.windows.first { $0.identifier?.rawValue == "mainWindow" }
+        let wasVisible = mainWindow?.isVisible == true
 
-
-        if PairingManager.shared.isPaired {
-
-             if NSApp.activationPolicy() != .accessory {
-                 NSApp.setActivationPolicy(.accessory)
-             }
+        if PairingManager.shared.isPaired && PairingManager.shared.isSetupComplete && !showDockWhenPaired {
+            if NSApp.activationPolicy() != .accessory {
+                NSApp.setActivationPolicy(.accessory)
+            }
         } else {
-
             if NSApp.activationPolicy() != .regular {
                 NSApp.setActivationPolicy(.regular)
             }
+            if !PairingManager.shared.isPaired {
+                DispatchQueue.main.async {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+        }
 
-
+        if wasVisible, let win = mainWindow {
             DispatchQueue.main.async {
-                NSApp.activate(ignoringOtherApps: true)
+                win.makeKeyAndOrderFront(nil)
             }
         }
     }
@@ -326,19 +353,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, MessagingDelegate, UNUserNot
     /// Uses IOPMAssertion to prevent the system from idle-sleeping while ClipSync is monitoring.
     func preventAppSleep() {
         if assertionID != 0 { return } // Already preventing sleep
-        
-        let reason = "ClipSync needs to monitor clipboard" as CFString
+
+        let reason = "ClipSync active file transfer" as CFString
+        var newID: IOPMAssertionID = 0
         let success = IOPMAssertionCreateWithName(
             kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
             IOPMAssertionLevel(kIOPMAssertionLevelOn),
             reason,
-            &assertionID
+            &newID
         )
 
         if success == kIOReturnSuccess {
-
+            assertionID = newID
         } else {
-
+            assertionID = 0
         }
     }
 
@@ -355,6 +383,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, MessagingDelegate, UNUserNot
     }
 
     deinit {
+        if let monitor = globalEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalEventMonitor = nil
+        }
         NotificationCenter.default.removeObserver(self)
         if assertionID != 0 {
             IOPMAssertionRelease(assertionID)
@@ -391,9 +423,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, MessagingDelegate, UNUserNot
     
     /// Handles incoming push notifications while the app is running.
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String : Any]) {
-        if let type = userInfo["type"] as? String, type == "wake_up" {
+        guard let type = userInfo["type"] as? String else { return }
+        if type == "wake_up" {
             // Fetch latest clipboard immediately
             ClipboardManager.shared.pullClipboard()
+        } else if type == "cloud_transfer_update" {
+            let transferId = userInfo["transferId"] as? String
+            let action = userInfo["action"] as? String
+            CloudTransferCoordinator.shared.handlePushWakeup(transferId: transferId, action: action)
         }
     }
     
@@ -410,7 +447,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, MessagingDelegate, UNUserNot
     }
 
     /// Handles a notification tap: if it's an update notification, saves the
-    /// update info and fires `.showUpdateDialog` so HomeScreen can present the alert.
+    /// update info and fires `.showUpdateDialog` so NewHomeScreen can present the alert.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,

@@ -131,6 +131,7 @@ android/app/release/
 
 # Missing IDE/Agent Caches
 .agents/
+skills-lock.json
 .claude/settings.local.json
 android/.gradle_user_home/
 *.log

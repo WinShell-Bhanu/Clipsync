@@ -38,7 +38,6 @@
 
 <h1 align="center">Screenshots</h1>
 
-<!-- TODO: Replace / add updated v3.5.0 screenshots below -->
 <p align="center">
   <img src="assets/landingscreen.png" width="242" alt="Landing Screen"/>
   &nbsp;&nbsp;&nbsp;
@@ -51,13 +50,22 @@
   <img src="assets/mac.png" width="540" alt="macOS Home Screen"/>
 </p>
 
-<!-- TODO: Add new v3.5.0 screenshots (Android Settings, macOS Floating Sharing Shelf, Cloud Fallback Prompt)
-<p align="center">
-  <img src="assets/android-settings.png" width="242" alt="Android Settings"/>
-  &nbsp;&nbsp;&nbsp;
-  <img src="assets/mac-sharing-shelf.png" width="540" alt="macOS Floating Sharing Shelf"/>
-</p>
--->
+
+---
+
+## What's New in v3.5.0
+
+- **Transfers that recover** — Interrupted files resume where they stopped, over Wi-Fi or through encrypted cloud fallback.
+- **Floating Sharing Shelf** — Drag files or folders on your Mac, wiggle the mouse, and drop them on the shelf to send them. It replaces the old Finder share extension.
+- **Rebuilt Bluetooth pairing** — Pair with a 6-digit code instead of scanning a QR code.
+- **Smarter queues** — Pause, resume or cancel one file or the whole queue, and answer the cloud prompt once for the entire batch.
+- **Ultra-Fast Transfer, your way** — Choose **Off**, **Once** or **Always On**.
+- **Synced settings** — Transfer settings stay matched between your Mac and phone.
+
+> [!IMPORTANT]
+> **Upgrading from v3.0.0?** Pairing has changed, so update **both** devices to v3.5.0. If they don't connect afterwards, use **Settings ➔ Reset Pairing** on both and pair again.
+
+See the [release notes](https://github.com/WinShell-Bhanu/Clipsync/releases/latest) for the full list of changes.
 
 ---
 
@@ -68,28 +76,16 @@
   Tap Copy on Android -----> Just press Cmd+V on Mac
   ```
 
-- **Floating Sharing Shelf (macOS)** — Drag files or entire folders to the edge of your Mac screen to drop them onto ClipSync's floating Sharing Shelf and send them directly to Android. Supports multi-file queues, folder archiving, and pinning the shelf while you gather files.
-  <!-- TODO: Add screenshot of macOS Floating Sharing Shelf -->
-  <!--
-  <p align="center">
-    <img src="assets/sharing-shelf.png" width="540" alt="macOS Floating Sharing Shelf"/>
-  </p>
-  -->
+- **Floating Sharing Shelf (macOS)** — Start dragging files or entire folders on your Mac, wiggle the mouse, and drop them onto ClipSync's floating Sharing Shelf to send them directly to Android. Supports multi-file queues, folder archiving, and pinning the shelf while you gather files.
 
-- **Fast Multi-File & Folder Transfers** — Send single files, batches, or nested folders of any size with live speed/progress, per-item and queue-wide **Pause / Resume / Cancel**, and custom Android destination folder selection (via Storage Access Framework).
+- **Fast Multi-File & Folder Transfers** — Send single files, batches, or nested folders with live speed/progress, per-item and queue-wide **Pause / Resume / Cancel**, and custom Android destination folder selection (via Storage Access Framework).
   <p align="center">
     <img src="assets/file%20transfer.png" alt="File Transfer"/>
   </p>
 
-- **Mid-Transfer Disconnect Recovery & Encrypted Cloud Fallback** — If Wi-Fi drops mid-transfer or you step away from your local network, ClipSync checkpoints your exact byte offset. Resume seamlessly over Wi-Fi when reconnected, or continue over the Internet using end-to-end encrypted, pipelined 4 MiB **Cloudflare R2** streaming.
-  <!-- TODO: Add screenshot of Cloud Fallback ("Continue using Internet?") & Queue Recovery -->
-  <!--
-  <p align="center">
-    <img src="assets/cloud-fallback.png" width="500" alt="Encrypted Cloud Fallback"/>
-  </p>
-  -->
+- **Mid-Transfer Disconnect Recovery & Encrypted Cloud Fallback** — If Wi-Fi drops mid-transfer or you step away from your local network, ClipSync checkpoints your exact byte offset. Resume seamlessly over Wi-Fi when reconnected, or continue over the Internet using end-to-end encrypted **Cloudflare R2** streaming. Cloud transfers are limited to **1 GB per day**; local Wi-Fi transfers have no daily limit. By default, Android starts cloud transfers automatically only on Wi-Fi, which you can change in Settings.
 
-- **Ultra-Fast Transfer Mode** — Zero-copy LAN streaming for multi-gigabyte files at speeds that rival or beat AirDrop, protected by pairing-key HMAC header authentication. Because payload encryption is bypassed for maximum throughput, Ultra-Fast mode is recommended on trusted/private home networks.
+- **Ultra-Fast Transfer Mode** — Zero-copy LAN streaming for multi-gigabyte files at speeds that rival or beat AirDrop, protected by pairing-key HMAC header authentication. Set it to **Off**, **Once**, or **Always On**. Because payload encryption is bypassed for maximum throughput, Ultra-Fast mode is recommended on trusted/private home networks.
   <p align="center">
     <img src="assets/uft.png" alt="Ultra-Fast Transfer"/>
   </p>
@@ -106,32 +102,27 @@
 
 - **Privacy & Security First** —
   - **Verified BLE Pairing**: ECDH key exchange with 6-digit SAS code confirmation binding device identity, region, and sync mode into the cryptographic transcript.
-  - **End-to-End Encryption**: AES-256-GCM across clipboard sync, OTPs, files, shared settings, and BLE control messages, with keys stored in macOS Keychain and Android hardware-backed `EncryptedSharedPreferences`.
+  - **End-to-End Encryption**: AES-256-GCM across clipboard sync, OTPs, files, shared settings, and BLE control messages (Ultra-Fast file transfers are the one exception), with keys stored in macOS Keychain and Android hardware-backed `EncryptedSharedPreferences`.
   - **Password Manager Protection**: Automatically skips sensitive/concealed clips (`EXTRA_IS_SENSITIVE` on Android 13+, `ConcealedType` / `TransientType` on macOS) so passwords aren't synced or logged in history.
 
 - **Synced Settings & Built-In Diagnostics** — Changes to sync mode, Ultra-Fast transfer, or cloud fallback stay in sync between your Mac and phone, and an in-app **Diagnostic Console** helps verify Bluetooth, Wi-Fi, and TCP reachability in seconds.
-  <!-- TODO: Add screenshot of Settings & Diagnostic Console -->
-  <!--
-  <p align="center">
-    <img src="assets/settings-diagnostics.png" width="540" alt="Synced Settings and Diagnostics"/>
-  </p>
-  -->
 
 ---
 
 ## Installation
 
+For the full step-by-step guide, visit **[getclipsync.tech/setup](https://getclipsync.tech/setup)**. For pairing, permissions and troubleshooting, see the **[FAQ](https://getclipsync.tech/faq)**.
+
+**Requirements:** macOS 14.6 or later (Apple silicon or Intel) and Android 12 or later.
+
 ### macOS
 Head to the [Releases tab](https://github.com/WinShell-Bhanu/Clipsync/releases/latest) or click **Download for macOS** above to grab the latest `ClipSync.vX.X.X.zip` release.
 
 **Installation steps:**
-1. Unzip the downloaded archive.
-2. Drag `ClipSync.app` into your **Applications** folder (or run the included installer if provided).
-3. On first launch, if macOS displays an "unidentified developer" prompt, open **System Settings** ➔ **Privacy & Security**, scroll down, and click **"Open Anyway"**.
+1. Unzip the downloaded archive and keep its files together in one folder.
+2. Double-click **`Install ClipSync.command`**. It installs ClipSync into your **Applications** folder and opens it. If you prefer, drag `ClipSync.app` into **Applications** yourself.
+3. If macOS blocks the installer or the app, open **System Settings ➔ Privacy & Security**, scroll down, and click **Open Anyway**.
 4. Grant **Bluetooth**, **Local Network**, and **Notifications** permissions when prompted.
-
-> [!NOTE]
-> **Upgrading from v3.0.0 to v3.5.0?** Because v3.5.0 upgrades the BLE pairing and control protocol for stronger end-to-end authentication, update **both** macOS and Android to v3.5.0 and re-pair once.
 
 ### Android
 Head to the [Releases tab](https://github.com/WinShell-Bhanu/Clipsync/releases/latest) or click **Download for Android** above to grab `app-release.apk` and install it.
@@ -165,6 +156,9 @@ If you prefer to compile ClipSync from source yourself, follow the instructions 
 
 > [!NOTE]
 > The **`ClipSync Self Compiled`** scheme defaults cleanly to **Local-Only mode** so it works out-of-the-box without Firebase credentials. Cloud sync and cloud file fallback require your own Firebase (`google-services.json` / `GoogleService-Info.plist`) and backend configuration.
+
+> [!NOTE]
+> If the menu bar icon is missing in your own build, make sure Xcode hasn't updated **GoogleUtilities** to `8.1.6`. The project is pinned to `8.1.2` ([#30](https://github.com/WinShell-Bhanu/Clipsync/issues/30)).
 
 ### Android Build
 1. Open the `android` folder from the cloned repository in Android Studio.
